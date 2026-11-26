@@ -1,0 +1,250 @@
+import {HistoryConfirmation} from "history-settings.slint";
+import {LightweightDialog} from "lightweight-dialog.slint";
+import {HistoryPanel,HistoryRow} from "history.slint";
+export {HistoryRow} from "history.slint";
+import {WorkspaceTab} from "workspace-tab.slint";
+import {WorkspaceMenu,WorkMenuItem} from "workspace-menu.slint";
+export {WorkMenuItem} from "workspace-menu.slint";
+import { GroupDialog } from "group-dialog.slint";
+import { SessionList, SessionRow } from "session-list.slint";
+export { SessionRow } from "session-list.slint";
+import { SessionEditor, SessionMenu } from "session-editor.slint";
+import { SettingsPanel,ShortcutItem } from "settings.slint";
+export {ShortcutItem} from "settings.slint";
+import { VerticalBox, HorizontalBox, Button, ScrollView, Palette } from "std-widgets.slint";
+import { TerminalView } from "@slint-term/terminal.slint";
+
+export struct TerminalPane {
+    key: string, title: string, bands: [image], line-height: float, cell-width: float,
+    history: int, offset: int, col: int, row: int, preedit: string,
+}
+
+export component NativeWindow inherits Window {
+    in property<bool> light-open;in property<bool> light-blocking;in property<bool> light-enabled;in-out property<bool> light-skip;in property<string> mode-error;
+    callback light-enter();callback light-confirm(bool);callback light-cancel();
+    public function focus-light-dialog(){light-dialog.focus-default();}
+    public function light-advance(back:bool){light-dialog.advance(back);}
+    out property<int> light-focused:light-dialog.focused;
+    public function focus-light-button(){if root.settings-open{settings.focus-light();}else{light-button.focus();}}
+    in property<bool> manage-busy;in property<bool> manage-loaded;in-out property<bool> manage-dedupe;in property<string> manage-count;in property<string> manage-duplicates;in property<string> manage-result;in property<string> manage-error;in property<int> manage-confirm:-1;in property<string> manage-confirm-text;callback manage-action(int);callback manage-accept(bool);
+    public function focus-manage(a:int){settings.focus-manage(a);}public function focus-manage-confirm(){manage-confirmation.focus-default();}public function manage-confirm-next(back:bool){manage-confirmation.next(back);}out property<int> manage-confirm-focused:manage-confirmation.focused;
+    title: "FsTTY · Slint";
+    preferred-width: 1440px; preferred-height: 920px;
+    min-width: 960px; min-height: 640px;
+    in property <string> app-font-family;
+    default-font-family: root.app-font-family;
+    out property <bool> recording-focused:settings.recorder-focused;
+    out property <int> shortcut-focused:settings.shortcut-focused;
+    out property <bool> terminal-scope-focused:terminal-focus.has-focus;
+    in-out property <bool> settings-open:false;
+    in property <bool> settings-english; in property <bool> shortcuts-saving; in property <bool> input-supported;
+    in property <int> recording-action:-1;
+    in property <[string]> settings-themes; in property <[string]> settings-fonts; in property <[string]> settings-colors;
+    in property <int> settings-theme;in property <int> settings-font;in property <int> settings-colors-index;in property <int> settings-size:13;
+    in-out property <string> settings-size-text:"13";
+    in property<[ShortcutItem]> shortcut-items;
+    in property <string> increase-binding;in property <string> decrease-binding;in property <string> settings-error;
+    callback settings-toggle(bool);callback theme-change(int);callback font-change(int);callback colors-change(int);callback size-commit(string);
+    callback shortcut-record(int);callback shortcut-clear(int);callback shortcut-reset(int);callback shortcuts-reset();callback recording-cancel();callback recording-wheel(float,KeyboardModifiers);
+    public function focus-list-search(){session-list.focus-search();root.list-blur-terminal();}
+    public function focus-list(){session-list.focus-list();root.list-blur-terminal();}
+    public function clear-list-focus(){session-list.clear-focus-tracking();}
+    public function focus-terminal(){root.tab-focus-request="";root.tab-focus-key="";session-list.clear-focus-tracking();terminal-focus.focus();root.focus-pane(root.active-tab,true);}
+    public function focus-settings(){settings.focus-default();}
+    public function focus-recording(){settings.focus-recorder();}
+    public function focus-shortcut(action:int){settings.focus-row(action);}
+    in property <int> appearance-kind: 1;
+    out property <bool> controls-dark:Palette.color-scheme == ColorScheme.dark;
+    public function sync-controls-mode(){Palette.color-scheme = root.appearance-kind == 2 ? ColorScheme.dark : ColorScheme.light;}
+    init=>{root.sync-controls-mode();}
+    in property <color> surface-color: #f6f8fa;
+    in property <color> side-color: #f1f5f8;
+    in property <color> content-text-color: #1f2933;
+    background: appearance-kind == 6 ? @linear-gradient(135deg, #f6def3 0%, #d7e9fc 65%, #d9f1ef 100%) : appearance-kind == 7 ? @linear-gradient(135deg, #397b9b 0%, #28658b 65%, #245777 100%) : surface-color;
+    out property<length> list-view-x:session-list.view-x;out property<length> list-view-y:session-list.view-y;out property<length> list-view-width:session-list.view-width;out property<length> list-view-height:session-list.view-height;
+    out property<length> list-content-y:session-list.content-y;out property<length> list-content-height:session-list.content-height;out property<length> list-header-height:session-list.header-height;out property<length> list-entry-height:session-list.entry-height;out property<length> list-row-gap:session-list.row-gap;
+    in-out property<length> list-scroll-y<=>session-list.scroll-offset;
+    in property<string> list-drag-source;in property<string> list-drop-key;in property<int> list-drop-edge;
+    callback list-allow-click()->bool;callback list-navigate(int);callback list-drag-event(int,string,float,float);
+    in property <[SessionRow]> list-rows;
+    in property <bool> list-locked; in property <string> list-error;
+    in-out property <string> list-query; in-out property <bool> list-favorites; in-out property <string> list-selected;
+    out property<bool> workspace-controls-focused:root.shell-confirm-open || shell-integration-button.has-focus || root.sidebar-controls-focused || root.manage-confirm>=0 || root.light-blocking || light-button.has-focus || root.group-open || root.editor-open || root.context-open || root.work-menu-open || root.history-open || root.tab-focus-key!="" || new-terminal.has-focus || settings-button.has-focus || session-list.controls-focused;
+    in property<color> accent-color:#3b82f6;
+    out property<bool> workspace-text-editing:session-list.text-editing;
+    out property <bool> list-row-focused:session-list.row-focused;
+    callback list-query-change(string);callback list-filter-change(bool);callback list-activate(string);callback list-toggle(string,bool);callback list-blur-terminal();
+    in-out property<bool> group-open;in property<bool> group-delete;in property<string> group-original;in-out property<string> group-name;in property<int> group-count;in property<string> group-error;
+    callback group-submit();callback group-cancel();
+    public function focus-group(){group-dialog.focus-default();}public function advance-group-focus(back:bool){group-dialog.next(back);}out property<int> group-focused:group-dialog.focused;
+    in-out property<bool> editor-open;in property<bool> editor-editing;in property<bool> editor-delete;in property<bool> editor-busy;in property<bool> session-actions-locked;
+    in-out property<int> editor-kind;in-out property<string> editor-name;in-out property<string> editor-group;in-out property<string> editor-host;in-out property<string> editor-port;in-out property<string> editor-username;in-out property<int> editor-auth;in-out property<string> editor-directory;in-out property<bool> editor-admin;
+    in property<string> editor-error;in property<string> editor-message;
+    in property<[string]> editor-groups;in-out property<int> editor-group-active;out property<bool> editor-group-choices-open:session-editor.group-choices-open;out property<length> editor-group-choices-scroll:session-editor.group-choices-scroll;
+    callback editor-browse();callback editor-group-choices-opened();
+    public function close-editor-group-choices(){session-editor.close-group-choices();}public function editor-group-choice-key(step:int){session-editor.group-choice-key(step);}public function show-editor-group-choices(){session-editor.show-group-choices();}public function choose-editor-group(index:int){session-editor.choose-group(index);}public function focus-editor-browse(){session-editor.focus-browse();}
+    in property<bool> context-group;
+    in-out property<bool> context-open;in property<bool> context-local;in property<bool> context-saved;in property<bool> context-favorite;in property<float> context-x;in property<float> context-y;
+    callback session-new();callback session-refresh();callback list-context(string,float,float);callback context-action(int);callback context-cancel();callback editor-save();callback editor-cancel();callback editor-security(bool);callback editor-kind-change(int);
+    out property<int> editor-focused:session-editor.focused-control;
+    public function advance-editor-focus(back:bool){session-editor.focus-next(back);}
+    public function focus-editor(){session-editor.focus-default();}
+    public function focus-context(){context-menu.focus-default();}
+    public function advance-context-focus(back:bool){context-menu.next(back);}out property<int> context-focused:context-menu.focused;
+    in-out property<bool> history-open;in property<bool> history-enabled;in property<bool> history-busy;in property<bool> history-loading;in property<bool> history-more;
+    in property<[HistoryRow]> history-rows;in-out property<string> history-query;in property<string> history-error;in property<string> history-token;in property<int> history-active;
+    callback history-toggle();callback history-cancel();callback history-query-change(string);callback history-older();callback history-choose(string,string);callback history-move(int);
+    public function focus-history-search(){history-panel.focus-search();}public function focus-history-list(){history-panel.focus-list();}public function reveal-history-active(){history-panel.reveal-active();}
+    in-out property<int> left-width:260;in-out property<bool> left-collapsed:false;in property<string> restored-tab-id;callback connect-tab(string);public function focus-restored(){connect-restored.focus();}
+    public function resize-sidebar(value:int){root.left-width=clamp(value,220,420);}
+    out property<bool> sidebar-controls-focused:sidebar-toggle.has-focus||sidebar-settings.has-focus||sidebar-resize.has-focus||connect-restored.has-focus;
+    in property <[TerminalPane]> panes;
+    in-out property <int> active-tab: -1;
+    in property<bool> shell-integration-enabled;in-out property<bool> shell-confirm-open;in property<string> shell-confirm-message;
+    callback shell-integration-open();callback shell-integration-confirm(bool);
+    public function focus-shell-confirmation(){shell-confirmation.focus-default();}public function shell-confirm-next(back:bool){shell-confirmation.next(back);}out property<int> shell-confirm-focused:shell-confirmation.focused;
+    public function focus-shell-button(){shell-integration-button.focus();}
+    in-out property <string> status;
+    in property<string> terminal-directory;in property<string> previous-directory;
+    in-out property<string> tab-focus-key;property<string> tab-focus-request;property<int> tab-focus-serial;
+    callback select-tab(string);callback close-tab(string);callback tab-context(string,float,float);callback tab-navigate(string,int);
+    public function focus-tab(id:string){tab-focus-keeper.focus();root.tab-focus-key=id;root.tab-focus-request=id;root.tab-focus-serial+=1;}
+    public function focus-new-terminal(){root.tab-focus-request="";root.tab-focus-key="";new-terminal.focus();}
+    in-out property<bool> work-menu-open;in property<[WorkMenuItem]> work-menu-items;in-out property<int> work-menu-active;in property<float> work-menu-x;in property<float> work-menu-y;
+    callback work-menu-action(int,string);callback work-menu-cancel();callback work-menu-move(int);public function focus-work-menu(){work-menu.focus-default();}
+    out property<length> terminal-origin-x:terminal-stage.absolute-position.x+8px;out property<length> terminal-origin-y:terminal-stage.absolute-position.y+8px;
+    callback pointer(int,float,float,PointerEvent);
+    callback motion(int,float,float);
+    callback wheel(int,float,float,float,KeyboardModifiers);
+    callback scroll-to(int,float);
+    callback focus-pane(int,bool);
+    out property <length> terminal-width: max(0px,terminal-stage.width - 12px);
+    out property <length> terminal-height: self.height - 80px;
+    workspace := Rectangle { visible:!root.settings-open;terminal-focus := FocusScope {width:1px;height:1px;} HorizontalBox {x:0px;y:0px;width:parent.width;height:parent.height;
+        spacing: 0px; padding: 0px;
+        Rectangle {
+            visible:!root.left-collapsed;width:root.left-collapsed ? 0px : min(root.left-width*1px,max(220px,root.width - 446px));clip:true;background: root.side-color;
+            VerticalBox {
+                padding: 12px;
+                HorizontalBox {settings-button:=Button {text:root.settings-english ? "Settings" : "设置";clicked=>{root.settings-toggle(true);}}
+                light-button:=Button{text:root.settings-english ? "Lightweight" : "轻量模式";enabled:root.light-enabled;clicked=>{root.light-enter();}}}
+                session-list:=SessionList{drag-source:root.list-drag-source;drop-key:root.list-drop-key;drop-edge:root.list-drop-edge;actions-locked:root.session-actions-locked;busy:root.editor-busy;rows:root.list-rows;locked:root.list-locked;error:root.list-error;english:root.settings-english;text-color:root.content-text-color;accent:root.accent-color;
+                    query<=>root.list-query;favorites<=>root.list-favorites;selected<=>root.list-selected;
+                    allow-click=>{root.list-allow-click();}navigate(value)=>{root.list-navigate(value);}drag-event(stage,key,x,y)=>{root.list-drag-event(stage,key,x,y);}
+                    new-session=>{root.session-new();}refresh=>{root.session-refresh();}context(key,x,y)=>{root.list-context(key,x,y);}
+                    query-change(value)=>{root.list-query-change(value);}filter-change(value)=>{root.list-filter-change(value);}
+                    activate(key)=>{root.list-activate(key);}toggle(key,group)=>{root.list-toggle(key,group);}blur-terminal=>{root.list-blur-terminal();}
+                }
+            }
+        }
+        Rectangle{visible:!root.left-collapsed;width:root.left-collapsed ? 0px : 6px;background:sidebar-resize.has-focus ? root.accent-color.with-alpha(0.35) : transparent;
+            sidebar-resize:=FocusScope{width:parent.width;height:parent.height;key-pressed(e)=>{if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}if e.text==Key.LeftArrow{root.resize-sidebar(root.left-width - 10);return accept;}if e.text==Key.RightArrow{root.resize-sidebar(root.left-width+10);return accept;}if e.text==Key.Home{root.resize-sidebar(220);return accept;}if e.text==Key.End{root.resize-sidebar(420);return accept;}return reject;}}
+            TouchArea{property<float> start-x;property<int> start-width;mouse-cursor:ew-resize;pointer-event(e)=>{if e.kind==PointerEventKind.down&&e.button==PointerEventButton.left{sidebar-resize.focus();self.start-x=(self.absolute-position.x+self.mouse-x)/1px;self.start-width=root.left-width;}}moved=>{if self.pressed{root.resize-sidebar(round(self.start-width+(self.absolute-position.x+self.mouse-x)/1px - self.start-x));}}}
+        }
+        VerticalBox {
+            spacing: 0px; padding: 0px;
+            HorizontalBox {
+                height: 40px;
+                sidebar-toggle:=Button{width:32px;text:root.left-collapsed ? "›" : "‹";accessible-label:root.settings-english ? (root.left-collapsed ? "Show terminal list" : "Hide terminal list") : (root.left-collapsed ? "展开终端列表" : "收起终端列表");clicked=>{root.left-collapsed=!root.left-collapsed;}}
+                sidebar-settings:=Button{visible:root.left-collapsed;width:root.left-collapsed ? 100px : 0px;text:root.settings-english ? "Settings" : "设置";clicked=>{root.settings-toggle(true);}}
+                tab-focus-keeper:=FocusScope{width:1px;height:1px;}
+                for pane[i] in root.panes:WorkspaceTab{id:pane.key;title:pane.title;selected:root.active-tab==i;english:root.settings-english;accent:root.accent-color;text-color:root.content-text-color;focus-request:root.tab-focus-request;focus-serial:root.tab-focus-serial;
+                    choose=>{root.select-tab(pane.key);}close=>{root.close-tab(pane.key);}context(x,y)=>{root.tab-context(pane.key,x,y);}navigate(direction)=>{root.tab-navigate(pane.key,direction);}focused(value)=>{if value{root.tab-focus-key=pane.key;}else if root.tab-focus-key==pane.key{root.tab-focus-key="";}}
+                }
+                new-terminal:=Button{width:32px;text:"+";accessible-label:root.settings-english ? "New terminal" : "新建终端";clicked=>{root.session-new();}}
+                Rectangle { horizontal-stretch: 1; }
+            }
+            terminal-stage:=Rectangle {
+                horizontal-stretch: 1; vertical-stretch: 1;
+                VerticalBox{visible:root.restored-tab-id!="";alignment:center;padding:24px;Text{text:root.settings-english ? "Tab restored. Connect when ready." : "标签已恢复，点击连接后启动。";horizontal-alignment:center;color:root.content-text-color;wrap:word-wrap;}
+                    Text{visible:root.previous-directory!="";text:(root.settings-english ? "Previous directory (reference only; never applied automatically): " : "上次目录（仅供参考，不会自动切换）：") + root.previous-directory;horizontal-alignment:center;overflow:elide;color:root.content-text-color;}
+                    HorizontalBox{Rectangle{horizontal-stretch:1;}connect-restored:=Button{width:180px;text:root.settings-english ? "Connect / Start" : "连接／启动";clicked=>{root.connect-tab(root.restored-tab-id);}}Rectangle{horizontal-stretch:1;}}
+                }
+                for pane[i] in root.panes: TerminalView {
+                    visible: root.active-tab == i && root.restored-tab-id != pane.key;
+                    x: 8px; y: 8px;
+                    width: root.terminal-width; height: root.terminal-height;
+                    text-color: root.content-text-color;
+                    bands: pane.bands; line-height: pane.line-height * 1px; cell-width: pane.cell-width * 1px;
+                    history-lines: pane.history; history-offset: pane.offset;
+                    cursor-col: pane.col; cursor-row: pane.row; preedit: pane.preedit;
+                    pointer(x,y,event) => { root.pointer(i,x,y,event); }
+                    motion(x,y) => { root.motion(i,x,y); }
+                    wheel(x,y,delta,modifiers) => { root.wheel(i,x,y,delta,modifiers); }
+                    scroll-to(value) => { root.scroll-to(i,value); }
+                    focus-changed(focused) => { root.focus-pane(i,focused); }
+                }
+            }
+            HorizontalBox {height:32px;padding:0px;padding-right:8px;spacing:6px;Button{text:root.settings-english ? "History" : "历史";enabled:root.history-enabled;clicked=>{root.history-toggle();}}shell-integration-button:=Button{visible:root.shell-integration-enabled;enabled:root.shell-integration-enabled;text:root.settings-english ? "Shell integration" : "启用 Shell 集成";clicked=>{root.shell-integration-open();}}Text {text: root.mode-error!="" ? root.mode-error : root.status; color: root.content-text-color; overflow: elide;horizontal-stretch:1;}Text{visible:root.terminal-directory!="";width:root.terminal-directory=="" ? 0px : min(root.width * 0.3,max(0px,root.width - (root.left-collapsed ? 0px : (root.left-width+6)*1px) - (root.shell-integration-enabled ? 360px : 160px)));text:(root.settings-english ? "Directory: " : "目录：")+root.terminal-directory;horizontal-alignment:right;color:root.content-text-color;overflow:elide;} }
+        }
+    }
+    }
+    settings := SettingsPanel {visible:root.settings-open;
+        manage-busy:root.manage-busy;manage-loaded:root.manage-loaded;manage-dedupe<=>root.manage-dedupe;manage-count:root.manage-count;manage-duplicates:root.manage-duplicates;manage-result:root.manage-result;manage-error:root.manage-error;manage-action(a)=>{root.manage-action(a);}light-enabled:root.light-enabled;light-enter=>{root.light-enter();}
+        english:root.settings-english;saving:root.shortcuts-saving;input-supported:root.input-supported;recording:root.recording-action;
+        surface:root.surface-color;side:root.side-color;text-color:root.content-text-color;
+        error-color:root.appearance-kind == 2 ? #ff8d99 : root.appearance-kind == 7 ? #ffffff : #c4434c;
+        themes:root.settings-themes;fonts:root.settings-fonts;colors:root.settings-colors;
+        theme-index:root.settings-theme;font-index:root.settings-font;color-index:root.settings-colors-index;
+        font-size:root.settings-size;font-size-text<=>root.settings-size-text;
+        items:root.shortcut-items;increase-binding:root.increase-binding;decrease-binding:root.decrease-binding;error:root.mode-error!="" ? root.mode-error : root.settings-error;
+        back=>{root.settings-toggle(false);}theme-change(index)=>{root.theme-change(index);}font-change(index)=>{root.font-change(index);}color-change(index)=>{root.colors-change(index);}size-commit(value)=>{root.size-commit(value);}
+        record(index)=>{root.shortcut-record(index);}clear(index)=>{root.shortcut-clear(index);}reset(index)=>{root.shortcut-reset(index);}reset-font-shortcuts=>{root.shortcuts-reset();}cancel-recording=>{root.recording-cancel();}record-wheel(delta,m)=>{root.recording-wheel(delta,m);}
+    }
+    Rectangle{visible:root.history-open;background:transparent;TouchArea{clicked=>{root.history-cancel();}}
+        history-panel:=HistoryPanel{x:root.terminal-origin-x;y:max(4px,parent.height - self.height - 32px);width:min(640px,max(0px,parent.width - self.x - 8px));height:min(380px,max(0px,parent.height - 100px));
+            rows:root.history-rows;active:root.history-active;english:root.settings-english;busy:root.history-busy;loading:root.history-loading;more:root.history-more;query<=>root.history-query;error:root.history-error;
+            surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
+            query-change(q)=>{root.history-query-change(q);}choose(id,token)=>{root.history-choose(id,token);}older=>{root.history-older();}cancel=>{root.history-cancel();}move(d)=>{root.history-move(d);}
+        }
+    }
+    Rectangle{visible:root.context-open;background:transparent;
+        TouchArea{clicked=>{root.context-cancel();}}
+        context-menu:=SessionMenu{x:clamp(root.context-x*1px,4px,parent.width - self.width - 4px);y:clamp(root.context-y*1px,4px,parent.height - self.height - 4px);width:224px;height:root.context-group ? 92px : root.context-local ? (root.context-saved ? 324px : 172px) : (root.context-saved ? 252px : 100px);
+            english:root.settings-english;group:root.context-group;local:root.context-local;saved:root.context-saved;favorite:root.context-favorite;
+            surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
+            action(value)=>{root.context-action(value);}
+        }
+    }
+    Rectangle{visible:root.work-menu-open;background:transparent;TouchArea{clicked=>{root.work-menu-cancel();}}
+        work-menu:=WorkspaceMenu{x:clamp(root.work-menu-x*1px,4px,parent.width - self.width - 4px);y:clamp(root.work-menu-y*1px,4px,parent.height - self.height - 4px);width:228px;height:root.work-menu-items.length*32px+12px;items:root.work-menu-items;active:root.work-menu-active;
+            surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;action(a,token)=>{root.work-menu-action(a,token);}move(direction)=>{root.work-menu-move(direction);}cancel=>{root.work-menu-cancel();}
+        }
+    }
+    Rectangle{visible:root.editor-open;background:#00000055;
+        TouchArea{}
+        session-editor:=SessionEditor{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(620px,parent.width - 32px);height:root.editor-delete ? 240px : min(624px,parent.height - 32px);
+            english:root.settings-english;busy:root.editor-busy;editing:root.editor-editing;deleting:root.editor-delete;
+            surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
+            kind<=>root.editor-kind;name<=>root.editor-name;group<=>root.editor-group;host<=>root.editor-host;port<=>root.editor-port;username<=>root.editor-username;auth<=>root.editor-auth;directory<=>root.editor-directory;admin<=>root.editor-admin;
+            groups:root.editor-groups;group-active<=>root.editor-group-active;group-choices-opened=>{root.editor-group-choices-opened();}browse=>{root.editor-browse();}
+            error:root.editor-error;message:root.editor-message;
+            save=>{root.editor-save();}cancel=>{root.editor-cancel();}security(value)=>{root.editor-security(value);}kind-change(value)=>{root.editor-kind-change(value);}
+        }
+    }
+
+    Rectangle{visible:root.group-open;background:#00000055;TouchArea{}
+        group-dialog:=GroupDialog{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(480px,parent.width - 32px);height:min(320px,parent.height - 32px);
+            english:root.settings-english;busy:root.editor-busy;deleting:root.group-delete;original:root.group-original;name<=>root.group-name;count:root.group-count;error:root.group-error;
+            surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
+            submit=>{root.group-submit();}cancel=>{root.group-cancel();}
+        }
+    }
+
+    Rectangle{visible:root.light-blocking;background:#00000055;TouchArea{}
+        light-dialog:=LightweightDialog{visible:root.light-open;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(520px,parent.width - 32px);height:280px;
+            english:root.settings-english;surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;skip<=>root.light-skip;
+            confirm(skip)=>{root.light-confirm(skip);}cancel=>{root.light-cancel();}
+        }
+        if !root.light-open:Text{text:root.settings-english ? "Preparing workspace…" : "正在准备工作区…";color:root.content-text-color;horizontal-alignment:center;vertical-alignment:center;}
+    }
+
+    Rectangle{visible:root.manage-confirm>=0;background:#00000055;TouchArea{}
+        manage-confirmation:=HistoryConfirmation{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(540px,parent.width - 32px);height:260px;english:root.settings-english;message:root.manage-confirm-text;surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accept(value)=>{root.manage-accept(value);}}
+    }
+
+    Rectangle{visible:root.shell-confirm-open;background:#00000055;TouchArea{}
+        shell-confirmation:=HistoryConfirmation{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(580px,parent.width - 32px);height:300px;english:root.settings-english;title:root.settings-english ? "Enable Shell integration" : "启用 Shell 集成";message:root.shell-confirm-message;surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accept(value)=>{root.shell-integration-confirm(value);}}
+    }
+
+}

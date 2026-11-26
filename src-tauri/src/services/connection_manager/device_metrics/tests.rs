@@ -143,6 +143,9 @@ impl Fixture {
             .success());
         let connection_id = Uuid::new_v4().to_string();
         let entry = Arc::new(ConnectionEntry {
+            close: Default::default(),
+            terminal_stop: None,
+            terminal_done: None,
             session_id: profile.id,
             username: profile.username,
             handle: Arc::new(Mutex::new(handle)),

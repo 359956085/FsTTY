@@ -1,0 +1,27 @@
+import {VerticalBox,HorizontalBox,Button,CheckBox} from "std-widgets.slint";
+export component HistorySettings inherits Rectangle{
+ in property<bool> english;in property<bool> busy;in property<bool> loaded;in-out property<bool> dedupe;in property<bool> locked;
+ in property<string> count;in property<string> duplicates;in property<string> message;in property<string> error;
+ in property<color> text-color;in property<color> error-color;callback action(int);
+ public function focus-action(a:int){if a==1{dedupe-box.focus();}else if a==2{import-button.focus();}else if a==3{export-button.focus();}else{clear-button.focus();}}
+ background:transparent;min-height:210px;
+ VerticalBox{padding:0px;spacing:12px;
+  Text{text:root.english ? "Command history" : "命令历史";color:root.text-color;font-weight:700;}
+  Text{text:root.english ? "Records: "+root.count+" · Duplicates: "+root.duplicates : "历史记录："+root.count+" · 重复记录："+root.duplicates;color:root.text-color;wrap:word-wrap;}
+  dedupe-box:=CheckBox{text:root.english ? "Keep only the latest occurrence of each command" : "相同命令仅保留最新记录";checked<=>root.dedupe;enabled:root.loaded&&!root.busy&&!root.locked;toggled=>{root.action(1);}}
+  HorizontalBox{spacing:8px;
+   import-button:=Button{text:root.english ? "Import" : "导入";enabled:!root.busy&&!root.locked;clicked=>{root.action(2);}}
+   export-button:=Button{text:root.english ? "Export" : "导出";enabled:root.loaded&&!root.busy&&!root.locked;clicked=>{root.action(3);}}
+   clear-button:=Button{text:root.english ? "Clear history" : "清空历史";enabled:root.loaded&&!root.busy&&!root.locked&&root.count!="0";clicked=>{root.action(4);}}
+   Button{text:root.english ? "Refresh" : "刷新";enabled:!root.busy&&!root.locked;clicked=>{root.action(0);}}
+  }
+  Text{text:root.message;color:root.text-color;wrap:word-wrap;}
+  Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+ }
+}
+export component HistoryConfirmation inherits Rectangle{
+ in property<bool> english;in property<string> message;in property<color> surface;in property<color> text-color;callback accept(bool);
+ in property<string> title:root.english ? "Confirm history change" : "确认修改命令历史";
+ background:root.surface;out property<int> focused:yes.has-focus ? 1 : 0;public function focus-default(){no.focus();}public function next(back:bool){if root.focused==0{yes.focus();}else{no.focus();}}
+ VerticalBox{padding:24px;spacing:16px;Text{text:root.title;font-size:20px;font-weight:700;color:root.text-color;}Text{text:root.message;wrap:word-wrap;color:root.text-color;}HorizontalBox{Rectangle{horizontal-stretch:1;}no:=Button{text:root.english ? "Cancel" : "取消";clicked=>{root.accept(false);}}yes:=Button{text:root.english ? "Confirm" : "确认";clicked=>{root.accept(true);}}}}
+}

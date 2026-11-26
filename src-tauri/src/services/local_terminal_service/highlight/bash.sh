@@ -82,6 +82,12 @@ if [[ -n $__fstty_command_token ]]; then
            [[ -z $(bind -m emacs-standard -s 2>/dev/null | /usr/bin/grep -F '"\e[24;7~') ]]; then
             bind -m emacs-standard '"\e[24;7~":kill-whole-line'
         fi
+        # Add a control-only chord for ConPTY clients without changing the legacy GUI binding.
+        # Reserve only an unbound key; never override a user's map.
+        if [[ -x /usr/bin/grep ]] && [[ -z $(bind -m emacs-standard -p 2>/dev/null | /usr/bin/grep -F '"\C-x\C-y"') ]] &&
+           [[ -z $(bind -m emacs-standard -s 2>/dev/null | /usr/bin/grep -F '"\C-x\C-y"') ]]; then
+            bind -m emacs-standard '"\C-x\C-y":kill-whole-line'
+        fi
         __fstty_global_submit() {
             local current=${HISTCMD:-0} line encoded
             __fstty_global_phase execute
@@ -105,6 +111,10 @@ if [[ -n $__fstty_command_token ]]; then
             local previous=$? capability=copy
             if [[ -o emacs ]] && [[ $(bind -q kill-whole-line 2>/dev/null) == *'"\e[24;7~"'* ]]; then capability=clear; fi
             __fstty_global_phase "input:$capability"
+            # Unknown notifications are ignored by the old WebView; its original capability stays intact.
+            if [[ -o emacs ]] && [[ $(bind -q kill-whole-line 2>/dev/null) == *'"\C-x\C-y"'* ]]; then
+                __fstty_global_phase clear-control
+            fi
             return "$previous"
         }
         __fstty_global_baseline() {

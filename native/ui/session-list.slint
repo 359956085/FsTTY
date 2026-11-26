@@ -1,0 +1,90 @@
+import {VerticalBox,HorizontalBox,ScrollView,Button,LineEdit,ComboBox} from "std-widgets.slint";
+export struct SessionRow {key:string,name:string,description:string,header:bool,collapsed:bool,favorite:bool,count:int}
+component Entry inherits Rectangle {
+    in property<SessionRow> item;in property<bool> selected;in property<bool> locked;in property<color> text-color;in property<color> accent;in property<length> row-height;
+    in property<bool> dragging;in property<int> drop:-1;
+    property<bool> mouse-launch-allowed:true;
+    forward-focus:entry-focus;
+    entry-focus:=FocusScope{width:1px;height:1px;changed has-focus=>{root.focus-change(self.has-focus);}
+        key-pressed(e)=>{if e.text==Key.Menu || (e.text==Key.F10 && e.modifiers.shift){root.context(-1,-1);return accept;}
+            if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}
+            if e.text==Key.UpArrow{root.navigate(0);return accept;}if e.text==Key.DownArrow{root.navigate(1);return accept;}if e.text==Key.Home{root.navigate(2);return accept;}if e.text==Key.End{root.navigate(3);return accept;}if e.text==Key.LeftArrow{root.navigate(4);return accept;}if e.text==Key.RightArrow{root.navigate(5);return accept;}return reject;}
+    }
+    public function grab-focus(){entry-focus.focus();}
+    callback focus-change(bool);callback button-focus(bool);callback context(float,float);callback navigate(int);callback drag(int,float,float);callback allow-click()->bool;
+    callback select();callback activate();callback toggle(bool);callback blur-terminal();
+    accessible-role:button;accessible-label:root.item.name;accessible-description:root.item.description;
+    accessible-action-default=>{root.activate();}
+    height:root.row-height;vertical-stretch:0;
+    background:root.dragging ? root.accent.with-alpha(0.25) : root.selected ? root.accent.with-alpha(0.15) : touch.has-hover ? root.accent.with-alpha(0.07) : transparent;
+    border-radius:4px;border-width:root.drop==2 ? 2px : 0px;border-color:root.accent;
+    HorizontalBox{padding:4px;spacing:4px;
+        if root.item.header:Text{text:root.item.collapsed ? "›" : "⌄";color:root.text-color;width:16px;vertical-alignment:center;}
+        VerticalBox{padding:0px;spacing:2px;horizontal-stretch:1;
+            Text{text:root.item.name;color:root.text-color;overflow:elide;vertical-alignment:center;font-weight:root.item.header ? 600 : 400;}
+            if !root.item.header:Text{text:root.item.description;color:root.text-color.with-alpha(0.72);font-size:11px;overflow:elide;}
+        }
+        if root.item.header:Text{text:root.item.count;color:root.text-color;vertical-alignment:center;}
+        if !root.item.header:favorite:=Button{changed has-focus=>{root.button-focus(self.has-focus);}width:28px;text:root.item.favorite ? "★" : "☆";enabled:!root.locked;clicked=>{root.blur-terminal();root.toggle(false);}}
+    }
+    if root.drop==0||root.drop==1:Rectangle{x:0;y:root.drop==1 ? parent.height - 2px : 0px;height:2px;width:parent.width;background:root.accent;}
+    touch:=TouchArea{
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down{root.mouse-launch-allowed=e.button==PointerEventButton.left && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta;root.blur-terminal();if e.button==PointerEventButton.left{root.drag(0,(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}else{root.drag(3,0,0);}}
+            if e.kind==PointerEventKind.up{if e.button==PointerEventButton.left{root.drag(2,(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}else if e.button==PointerEventButton.right{root.blur-terminal();root.select();root.context((self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}}
+            if e.kind==PointerEventKind.cancel{root.drag(3,0,0);}
+        }
+        moved=>{if self.pressed{root.drag(1,(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}}
+        width:root.item.header ? parent.width : parent.width - 34px;
+        clicked=>{if root.allow-click(){root.blur-terminal();root.select();if root.item.header && !root.locked{root.toggle(true);}}}
+        double-clicked=>{if !root.item.header && root.mouse-launch-allowed && root.allow-click(){root.activate();}}
+    }
+}
+export component SessionList inherits Rectangle {
+    in property<bool> actions-locked;in property<bool> busy;in property<bool> english;in property<color> text-color;in property<color> accent:#3b82f6;
+    in property<[SessionRow]> rows;in property<bool> locked;in property<string> error;
+    in-out property<string> query;in-out property<bool> favorites;in-out property<string> selected;
+    in property<string> drag-source;in property<string> drop-key;in property<int> drop-edge;
+    out property<length> header-height:32px;out property<length> entry-height:60px;out property<length> row-gap:2px;
+    out property<length> view-x:content.absolute-position.x - scroll.content-x;out property<length> view-y:content.absolute-position.y - scroll.content-y;
+    out property<length> view-width:scroll.visible-width;out property<length> view-height:scroll.visible-height;
+    out property<length> content-y:content.absolute-position.y;out property<length> content-height:content.height;
+    in-out property<length> scroll-offset<=>scroll.content-y;
+    property<bool> keyboard-focused;property<bool> button-focused;
+    out property<bool> text-editing:query-input.has-focus || filter.has-focus;
+    out property<bool> controls-focused:root.row-focused || root.button-focused || query-input.has-focus || filter.has-focus || new-button.has-focus || refresh-button.has-focus;
+    public function focus-search(){query-input.focus();}
+    out property<bool> row-focused:row-focus.has-focus || root.keyboard-focused;
+    public function clear-focus-tracking(){root.keyboard-focused=false;root.button-focused=false;}
+    public function focus-list(){row-focus.focus();}
+    callback new-session();callback refresh();callback context(string,float,float);callback navigate(int);callback drag-event(int,string,float,float);callback allow-click()->bool;
+    callback query-change(string);callback filter-change(bool);callback activate(string);callback toggle(string,bool);callback blur-terminal();
+    row-focus:=FocusScope{width:1px;height:1px;
+        key-pressed(e)=>{if e.text==Key.Menu || (e.text==Key.F10 && e.modifiers.shift){root.context(root.selected,-1,-1);return accept;}
+            if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}
+            if e.text==Key.UpArrow{root.navigate(0);return accept;}if e.text==Key.DownArrow{root.navigate(1);return accept;}if e.text==Key.Home{root.navigate(2);return accept;}if e.text==Key.End{root.navigate(3);return accept;}if e.text==Key.LeftArrow{root.navigate(4);return accept;}if e.text==Key.RightArrow{root.navigate(5);return accept;}return reject;}
+    }
+    VerticalBox{padding:0px;spacing:8px;
+        HorizontalBox{padding:0px;spacing:4px;
+            Text{text:root.english ? "Terminals" : "终端列表";font-weight:700;color:root.text-color;horizontal-stretch:1;}
+            new-button:=Button{text:"+";accessible-label:root.english ? "New terminal" : "新建终端";width:30px;enabled:!root.actions-locked;clicked=>{root.new-session();}}
+            refresh-button:=Button{text:"↻";accessible-label:root.english ? "Refresh" : "刷新";width:30px;enabled:!root.busy;clicked=>{root.refresh();}}
+        }
+        query-input:=LineEdit{text<=>root.query;placeholder-text:root.english ? "Search terminals or hosts…" : "搜索终端或主机…";edited=>{root.blur-terminal();root.query-change(self.text);}}
+        filter:=ComboBox{model:[root.english ? "All terminals" : "全部终端",root.english ? "Favorites" : "收藏"];current-index:root.favorites ? 1 : 0;selected(value)=>{root.blur-terminal();root.favorites=self.current-index==1;root.filter-change(root.favorites);}}
+        scroll:=ScrollView{vertical-stretch:1;horizontal-stretch:1;
+            content:=VerticalBox{padding:0px;spacing:root.row-gap;
+                for row in root.rows:entry:=Entry{item:row;row-height:row.header ? root.header-height : root.entry-height;selected:root.selected==row.key;locked:root.locked;text-color:root.text-color;accent:root.accent;dragging:root.drag-source==row.key;drop:root.drop-key==row.key ? root.drop-edge : -1;
+                    select=>{root.selected=row.key;self.grab-focus();}
+                    focus-change(focused)=>{root.keyboard-focused=focused;if focused{root.selected=row.key;root.blur-terminal();}}
+                    button-focus(focused)=>{root.button-focused=focused;if focused{root.selected=row.key;root.blur-terminal();}}
+                    context(x,y)=>{root.context(row.key,x,y);}navigate(direction)=>{root.navigate(direction);}drag(stage,x,y)=>{root.drag-event(stage,row.key,x,y);}allow-click=>{root.allow-click();}
+                    activate=>{root.activate(row.key);}toggle(group)=>{root.toggle(row.key,group);}blur-terminal=>{root.blur-terminal();}
+                }
+                if root.rows.length==0:Text{text:root.english ? "No matching terminals" : "没有匹配的终端";color:root.text-color;wrap:word-wrap;}
+                Rectangle{vertical-stretch:1;}
+            }
+        }
+        if root.error!="":Text{text:root.error;color:root.text-color;wrap:word-wrap;font-size:11px;}
+    }
+}

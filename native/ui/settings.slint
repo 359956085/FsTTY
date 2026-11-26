@@ -1,0 +1,93 @@
+import {HistorySettings} from "history-settings.slint";
+import { VerticalBox, HorizontalBox, Button, ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
+export struct ShortcutItem{action:int,label:string,binding:string,clearable:bool,wheel:bool}
+component ShortcutRow inherits Rectangle {
+    in property<bool> compact;
+    in property<int> action;in property<int> focus-action;in property<int> focus-serial;in property<bool> clearable;in property<bool> wheel-enabled;callback focused(int,bool);
+    changed focus-serial=>{if root.action==root.focus-action{root.focus-binding();}}
+    in property <string> label; in property <string> binding;
+    in property <bool> recording; in property <bool> locked; in property <bool> english;
+    in property <color> text-color;
+    callback record(); callback clear(); callback reset(); callback wheel(float, KeyboardModifiers);
+    height:root.compact ? 96px : 60px; vertical-stretch: 0;
+    out property <bool> binding-focused:record-button.has-focus;
+    public function focus-binding() { record-button.focus(); }
+    if root.compact:Text{x:0;y:0;width:parent.width;height:32px;text:root.label;color:root.text-color;wrap:word-wrap;}
+    HorizontalBox {y:root.compact ? 40px : 0px;height:root.compact ? 48px : root.height;padding: 0px; spacing: 8px;
+        if !root.compact:Text {text: root.label; color:root.text-color; vertical-alignment:center; horizontal-stretch:1; wrap:word-wrap;}
+        Rectangle {width: min(200px,max(60px,root.width - 160px));
+            record-button := Button {changed has-focus=>{root.focused(root.action,self.has-focus);}width:parent.width; text:root.recording ? (root.wheel-enabled ? (root.english ? "Press keys or scroll here" : "按组合键或在此滚动") : (root.english ? "Press keys" : "按组合键")) : root.binding; enabled:!root.locked; clicked=>{root.record();}}
+            if root.recording: TouchArea { scroll-event(e)=>{root.wheel(e.delta-y/1px,e.modifiers);return accept;} }
+        }
+        Button {width:64px;text: root.english ? "Clear" : "清除"; enabled:!root.locked && root.clearable; clicked=>{root.clear();}}
+        Button {width:64px;text: root.english ? "Reset" : "恢复"; enabled:!root.locked; clicked=>{root.reset();}}
+    }
+}
+export component SettingsPanel inherits Rectangle {
+    in property<bool> manage-busy;in property<bool> manage-loaded;in-out property<bool> manage-dedupe;in property<string> manage-count;in property<string> manage-duplicates;in property<string> manage-result;in property<string> manage-error;callback manage-action(int);
+    public function focus-manage(a:int){history-settings.focus-action(a);settings-scroll.content-y=-max(0px,settings-scroll.content-height - settings-scroll.height);}
+    in property<bool> light-enabled;callback light-enter();public function focus-light(){light-button.focus();}
+    in property <bool> english; in property <bool> saving; in property <bool> input-supported;
+    in property <color> error-color:#c4434c;
+    in property <int> recording: -1;
+    in property <color> surface; in property <color> side; in property <color> text-color;
+    in property <[string]> themes; in property <[string]> fonts; in property <[string]> colors;
+    in property <int> theme-index; in property <int> font-index; in property <int> color-index;
+    in property <int> font-size:13; in-out property <string> font-size-text:"13";
+    in property<[ShortcutItem]> items;property<int> focus-action:-1;property<int> focus-serial;property<int> focused-action:-1;
+    in property <string> increase-binding; in property <string> decrease-binding; in property <string> error;
+    property<bool> compact-shortcuts:root.width<808px;
+    property <bool> locked: root.saving || root.recording >= 0;
+    property <length> choice-width: min(200px, self.width - 300px);
+    callback back(); callback theme-change(int);callback font-change(int);callback color-change(int);callback size-commit(string);
+    callback record(int); callback clear(int);callback reset(int);callback reset-font-shortcuts();callback cancel-recording();callback record-wheel(float,KeyboardModifiers);
+    out property <bool> recorder-focused:capture.has-focus;
+    out property <int> shortcut-focused:root.focused-action;
+    public function focus-default(){theme-combo.focus();}
+    public function focus-recorder(){capture.focus();}
+    public function focus-row(action:int){root.focus-action=action;root.focus-serial+=1;let index=action<2 ? action+7 : action - 2;settings-scroll.content-y=clamp(-shortcuts-list.y - index*(root.compact-shortcuts ? 104px : 68px)+settings-scroll.height/2,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);}
+    changed font-size => {if !size-input.has-focus {root.font-size-text=root.font-size;}}
+    capture := FocusScope {width:1px;height:1px;}
+    background:transparent;
+    Rectangle {x:0px;y:0px;width:200px; height:parent.height; background:root.side;
+        VerticalBox {padding:16px;spacing:16px;
+            Button {text:root.english ? "Back to app" : "返回应用";clicked=>{root.back();}}
+            light-button:=Button{text:root.english ? "Lightweight mode" : "轻量模式";enabled:root.light-enabled;clicked=>{root.light-enter();}}
+            Text {text:root.english ? "General" : "常规";color:root.text-color;font-weight:700;}
+            Rectangle {vertical-stretch:1;}
+        }
+    }
+    settings-scroll:=ScrollView {x:200px;y:0px;width:parent.width - 200px;height:parent.height;
+        VerticalBox {padding:24px;spacing:16px;
+            Text {text:root.english ? "General settings" : "常规设置";color:root.text-color;font-size:22px;font-weight:700;}
+            Text {text:root.english ? "Basic settings" : "基础设置";color:root.text-color;font-weight:700;}
+            HorizontalBox {Text {text:root.english ? "Theme" : "主题";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
+                theme-combo := ComboBox {width:root.choice-width;model:root.themes;current-index:root.theme-index;enabled:!root.locked;selected(value)=>{root.theme-change(self.current-index);}}
+            }
+            HorizontalBox {Text {text:root.english ? "Font" : "字体";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
+                ComboBox {width:root.choice-width;model:root.fonts;current-index:root.font-index;enabled:!root.locked;selected(value)=>{root.font-change(self.current-index);}}
+            }
+            Text {text:root.english ? "Applies to the interface and terminals. Fonts other than the bundled font must be installed; unavailable fonts use system fallbacks." : "应用于界面与终端。除内置字体外需在系统中安装，未安装时使用系统回退字体。";color:root.text-color;wrap:word-wrap;}
+            HorizontalBox {Text {text:root.english ? "Terminal text colors" : "终端文字配色";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
+                ComboBox {width:root.choice-width;model:root.colors;current-index:root.color-index;enabled:!root.locked;selected(value)=>{root.color-change(self.current-index);}}
+            }
+            HorizontalBox {Text {text:root.english ? "Terminal font size" : "终端字体大小";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
+                size-input := LineEdit {width:root.choice-width; text<=>root.font-size-text;enabled:!root.locked;accepted(value)=>{root.size-commit(value);} changed has-focus=>{if !self.has-focus{root.size-commit(self.text);}}}
+            }
+            Text {text:root.english ? "8–32px, default 13px. Applies to all terminals and saves automatically." : "8～32px，默认 13px。适用于所有终端，自动保存。";color:root.text-color;wrap:word-wrap;}
+            Text {text:root.english ? "Shortcuts" : "快捷键";color:root.text-color;font-weight:700;}
+            shortcuts-list:=VerticalBox{padding:0px;spacing:8px;for item in root.items:ShortcutRow{compact:root.compact-shortcuts;action:item.action;focus-action:root.focus-action;focus-serial:root.focus-serial;clearable:item.clearable;wheel-enabled:item.wheel;label:item.label;binding:item.binding;english:root.english;text-color:root.text-color;recording:root.recording==item.action;locked:root.locked || !root.input-supported;
+                focused(a,value)=>{if value{root.focused-action=a;}else if root.focused-action==a{root.focused-action=-1;}}
+                record=>{root.record(item.action);}clear=>{root.clear(item.action);}reset=>{root.reset(item.action);}wheel(delta,m)=>{root.record-wheel(delta,m);}
+            }}
+            HorizontalBox {Button {text:root.english ? "Reset all shortcuts" : "全部恢复默认";enabled:!root.locked && root.input-supported;clicked=>{root.reset-font-shortcuts();}}
+                if root.recording>=0: Button {text:root.english ? "Cancel recording (Esc)" : "取消录制（Esc）";clicked=>{root.cancel-recording();}}
+                Rectangle {horizontal-stretch:1;}
+            }
+            Text {text:root.saving ? (root.english ? "Saving…" : "正在保存…") : "";color:root.text-color;}
+            Text {text:root.error; color:root.error-color;wrap:word-wrap;}
+            history-settings:=HistorySettings{english:root.english;busy:root.manage-busy;loaded:root.manage-loaded;dedupe<=>root.manage-dedupe;locked:root.locked;count:root.manage-count;duplicates:root.manage-duplicates;message:root.manage-result;error:root.manage-error;text-color:root.text-color;error-color:root.error-color;action(a)=>{root.manage-action(a);}}
+            Rectangle {min-height:16px;vertical-stretch:1;}
+        }
+    }
+}

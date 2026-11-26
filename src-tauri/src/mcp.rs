@@ -62,7 +62,7 @@ use audit::{command_audit_input, redact_audit_value, write_file_audit_input, Aud
 use catalog::permission_guide_response;
 #[cfg(test)]
 use catalog::{guide_permission_for_tool, supported_guide_tools, GUIDE_PERMISSIONS};
-pub(crate) use catalog::{mcp_agent_prompt, permission_catalog, McpPermissionCatalogEntry};
+pub use catalog::{mcp_agent_prompt, permission_catalog, McpPermissionCatalogEntry};
 use connection_cache::{CacheLookup, ConnectionCache, ConnectionLease};
 pub use http::{get_http_token, get_or_create_http_token, rotate_http_token, McpHttpRuntime};
 #[cfg(test)]

@@ -174,6 +174,9 @@ async fn 真实本机_sftp_批量下载同时传输五个文件并排队后续�
         manager.inner.registry.write().await.connections.insert(
             connection_id.clone(),
             Arc::new(ConnectionEntry {
+                close: Default::default(),
+                terminal_stop: None,
+                terminal_done: None,
                 session_id: Uuid::new_v4().to_string(),
                 username: "fixture".to_owned(),
                 handle: Arc::new(Mutex::new(handle)),

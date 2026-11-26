@@ -4,6 +4,7 @@ mod tree;
 use super::connection_manager::{TransferReporter, MAX_CONCURRENT_DOWNLOADS};
 use super::connection_paths::normalize_remote_path;
 use super::ConnectionManager;
+use crate::event_sink::EventSink as Channel;
 use crate::models::{
     AppError, StartTransferJobRequest, TransferConflictDecision, TransferEvent,
     TransferJobDirection, TransferJobEvent, TransferJobState, TransferJobSummary,
@@ -14,7 +15,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::ipc::Channel;
 use tokio::sync::{watch, Mutex, Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -214,7 +214,7 @@ impl TransferJobService {
 
         let download_slots = self.download_slots.clone();
         let done = job.worker_done.clone().drop_guard();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let _done = done;
             match request {
                 StartTransferJobRequest::Permissions {
@@ -621,11 +621,11 @@ async fn run_download(
 fn job_reporter(
     job: Arc<TransferJob>,
     transfer_id: String,
-) -> (TransferReporter, tauri::async_runtime::JoinHandle<()>) {
+) -> (TransferReporter, tokio::task::JoinHandle<()>) {
     // 进度只保留最新值，单一消费者按序更新；任务结束前等待最终进度入账。
     let cancellation = job.cancellation.clone();
     let (sender, mut receiver) = watch::channel(None);
-    let task = tauri::async_runtime::spawn(async move {
+    let task = tokio::spawn(async move {
         while receiver.changed().await.is_ok() {
             let event = receiver.borrow_and_update().clone();
             if let Some(event) = event {
@@ -894,7 +894,7 @@ mod tests {
     #[tokio::test]
     async fn 已关闭的窗口通道不影响后台状态() {
         let job = TransferJob::new(summary(TransferJobState::Running));
-        *job.channel.lock().await = Some(Channel::new(|_| Err(tauri::Error::WindowNotFound)));
+        *job.channel.lock().await = Some(Channel::new(|_| Err("closed".into())));
         job.update(|summary| summary.transferred_bytes = 5).await;
         assert!(job.channel.lock().await.is_none());
         job.update(|summary| summary.state = TransferJobState::Completed)

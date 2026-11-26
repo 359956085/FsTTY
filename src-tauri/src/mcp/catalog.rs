@@ -130,7 +130,7 @@ impl GuidePermission {
     }
 }
 
-pub(crate) fn permission_catalog() -> Vec<McpPermissionCatalogEntry> {
+pub fn permission_catalog() -> Vec<McpPermissionCatalogEntry> {
     GUIDE_PERMISSIONS
         .iter()
         .map(|permission| McpPermissionCatalogEntry {
@@ -153,7 +153,7 @@ pub(super) fn supported_guide_tools() -> Vec<&'static str> {
         .collect()
 }
 
-pub(crate) fn mcp_agent_prompt() -> String {
+pub fn mcp_agent_prompt() -> String {
     let tool_groups = GUIDE_PERMISSIONS
         .iter()
         .filter(|permission| !permission.tools.is_empty())

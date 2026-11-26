@@ -123,7 +123,7 @@ pub async fn attach_preserved_terminal(
 ) -> Result<PreservedTerminalAttachment, AppError> {
     state
         .lightweight_mode_service
-        .attach_terminal(&runtime_id, on_event)
+        .attach_terminal(&runtime_id, on_event.into())
         .await
 }
 
@@ -163,7 +163,7 @@ pub async fn attach_transfer_job(
     state
         .connection_manager
         .transfer_jobs()
-        .attach(&job_id, on_event)
+        .attach(&job_id, on_event.into())
         .await
 }
 

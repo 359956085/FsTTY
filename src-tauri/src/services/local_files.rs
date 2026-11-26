@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 static LAST_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_DIRECTORY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-pub(crate) fn last_directory() -> Option<String> {
+pub fn last_directory() -> Option<String> {
     LAST_DIRECTORY.lock().ok().and_then(|p| p.clone())
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn absolute_local(path: &str) -> Result<PathBuf, AppError> {
     }
     Ok(PathBuf::from(path))
 }
-pub(crate) fn local_entry(path: &Path, metadata: &std::fs::Metadata) -> LocalUploadEntry {
+pub fn local_entry(path: &Path, metadata: &std::fs::Metadata) -> LocalUploadEntry {
     let kind = if is_link(metadata) {
         FileKind::Symlink
     } else if metadata.is_dir() {
@@ -65,7 +65,7 @@ pub(crate) fn local_entry(path: &Path, metadata: &std::fs::Metadata) -> LocalUpl
             .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
     }
 }
-pub(crate) async fn list_directory(path: &str) -> Result<LocalUploadDirectory, AppError> {
+pub async fn list_directory(path: &str) -> Result<LocalUploadDirectory, AppError> {
     let generation = LAST_REQUEST.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
     let requested = absolute_local(path)?;
     let path = tokio::fs::canonicalize(&requested)

@@ -1,0 +1,17 @@
+import {VerticalBox} from "std-widgets.slint";
+export struct WorkMenuItem{action:int,label:string,enabled:bool,token:string}
+export component WorkspaceMenu inherits Rectangle {
+    in property<[WorkMenuItem]> items;in property<int> active;in property<color> surface;in property<color> text-color;in property<color> accent;
+    callback action(int,string);callback move(int);callback cancel();
+    public function focus-default(){scope.focus();}
+    background:root.surface;border-color:root.accent.with-alpha(0.4);border-width:1px;border-radius:6px;
+    forward-focus:scope;
+    scope:=FocusScope{key-pressed(e)=>{if e.text==Key.Escape{root.cancel();return accept;}if e.text==Key.Tab||e.text==Key.UpArrow||e.text==Key.DownArrow{root.move(e.text==Key.UpArrow||e.modifiers.shift ? -1 : 1);return accept;}if e.text==Key.Home{root.move(-2);return accept;}if e.text==Key.End{root.move(2);return accept;}if (e.text==Key.Return||e.text==" ") && root.active>=0 && root.active<root.items.length{let item=root.items[root.active];if item.enabled{root.action(item.action,item.token);}return accept;}return reject;}
+        VerticalBox{padding:6px;spacing:0px;for item[index] in root.items:Rectangle{
+            height:32px;vertical-stretch:0;background:item.enabled && (index==root.active||touch.has-hover) ? root.accent.with-alpha(0.15) : transparent;
+            accessible-role:button;accessible-label:item.label;accessible-enabled:item.enabled;accessible-action-default=>{if item.enabled{root.action(item.action,item.token);}}
+            Text{x:10px;width:parent.width - 20px;height:parent.height;text:item.label;color:item.enabled ? root.text-color : root.text-color.with-alpha(0.45);vertical-alignment:center;overflow:elide;}
+            touch:=TouchArea{enabled:item.enabled;clicked=>{root.action(item.action,item.token);}}
+        }}
+    }
+}

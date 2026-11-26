@@ -263,6 +263,19 @@ pub(super) fn quote(path: &Path) -> String {
 }
 
 pub(super) struct ChildProcess(pub Handle);
+impl ChildProcess {
+    pub(super) fn stop_and_wait(self) -> Result<(), String> {
+        unsafe {
+            TerminateProcess(self.0 .0, 1);
+            if windows_sys::Win32::System::Threading::WaitForSingleObject(self.0 .0, 3000)
+                != windows_sys::Win32::Foundation::WAIT_OBJECT_0
+            {
+                return Err("等待本地终端 Host 退出超时".into());
+            }
+        }
+        Ok(())
+    }
+}
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         unsafe {

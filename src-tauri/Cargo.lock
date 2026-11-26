@@ -1805,8 +1805,10 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clipboard-win",
+ "fern",
  "fs2",
  "fstty-broker",
+ "fstty-core",
  "fstty-network",
  "jsonc-parser",
  "keyring",
@@ -1865,6 +1867,18 @@ dependencies = [
  "tokio",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "fstty-core"
+version = "2.1.0"
+dependencies = [
+ "fstty-network",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
  "zeroize",
 ]
 

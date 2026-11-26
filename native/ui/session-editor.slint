@@ -1,0 +1,99 @@
+import {GroupField} from "group-field.slint";
+import {VerticalBox,HorizontalBox,Button,LineEdit,ComboBox,CheckBox,ScrollView} from "std-widgets.slint";
+export component SessionEditor inherits Rectangle {
+    in property<bool> english;in property<bool> busy;in property<bool> editing;in property<bool> deleting;
+    in property<color> surface;in property<color> text-color;in property<color> accent;
+    in-out property<int> kind;in-out property<string> name;in-out property<string> group;in-out property<string> host;in-out property<string> port;in-out property<string> username;in-out property<int> auth;in-out property<string> directory;in-out property<bool> admin;
+    in property<string> error;in property<string> message;
+    in property<[string]> groups;in-out property<int> group-active;out property<bool> group-choices-open:group-input.open;out property<length> group-choices-scroll:group-input.scroll-position;
+    callback group-choices-opened();callback browse();
+    public function close-group-choices(){group-input.close();}public function group-choice-key(step:int){group-input.key(step);}public function show-group-choices(){group-input.show();}public function choose-group(index:int){group-input.choose(index);}public function focus-browse(){browse-button.focus();}
+    callback save();callback cancel();callback security(bool);callback kind-change(int);
+    public function focus-default(){if root.deleting {cancel-button.focus();}else if root.editing {if root.kind==0 {host-input.focus();}else{name-input.focus();}}else{kind-input.focus();}}
+    out property<int> focused-control:kind-input.has-focus ? 0 : host-input.has-focus ? 1 : port-input.has-focus ? 2 : name-input.has-focus ? 3 : group-input.toggle-focused ? 13 : group-input.has-focus ? 4 : auth-input.has-focus ? 5 : username-input.has-focus ? 6 : directory-input.has-focus ? 7 : browse-button.has-focus ? 14 : admin-input.has-focus ? 8 : credentials.has-focus ? 9 : verify.has-focus ? 10 : cancel-button.has-focus ? 11 : save-button.has-focus ? 12 : -1;
+    public function focus-next(back:bool){
+        if root.deleting{if cancel-button.has-focus{save-button.focus();}else{cancel-button.focus();}return;}
+        if !back {
+            if kind-input.has-focus {if root.kind==0{host-input.focus();}else{name-input.focus();}}
+            else if host-input.has-focus {port-input.focus();}else if port-input.has-focus{name-input.focus();}
+            else if name-input.has-focus{group-input.focus();}else if group-input.input-focused{group-input.focus-toggle();}else if group-input.has-focus{if root.kind==0{auth-input.focus();}else{directory-input.focus();}}
+            else if auth-input.has-focus{username-input.focus();}else if username-input.has-focus{if root.editing{credentials.focus();}else{cancel-button.focus();}}
+            else if directory-input.has-focus{browse-button.focus();}else if browse-button.has-focus{admin-input.focus();}else if admin-input.has-focus{cancel-button.focus();}
+            else if credentials.has-focus{verify.focus();}else if verify.has-focus{cancel-button.focus();}else if cancel-button.has-focus{save-button.focus();}else{root.focus-default();}
+        }else{
+            if save-button.has-focus{cancel-button.focus();}else if cancel-button.has-focus{if root.kind!=0{admin-input.focus();}else if root.editing{verify.focus();}else{username-input.focus();}}
+            else if verify.has-focus{credentials.focus();}else if credentials.has-focus{username-input.focus();}else if admin-input.has-focus{browse-button.focus();}else if browse-button.has-focus{directory-input.focus();}else if directory-input.has-focus{group-input.focus-toggle();}
+            else if username-input.has-focus{auth-input.focus();}else if auth-input.has-focus{group-input.focus-toggle();}else if group-input.toggle-focused{group-input.focus();}else if group-input.has-focus{name-input.focus();}
+            else if name-input.has-focus{if root.kind==0{port-input.focus();}else if !root.editing{kind-input.focus();}else{save-button.focus();}}
+            else if port-input.has-focus{host-input.focus();}else if host-input.has-focus && !root.editing{kind-input.focus();}else{save-button.focus();}
+        }
+    }
+    background:root.surface;border-color:root.accent.with-alpha(0.35);border-width:1px;border-radius:8px;
+    scope:=FocusScope {
+        key-pressed(event)=>{if event.text==Key.Tab {if !root.busy{root.focus-next(event.modifiers.shift);}return accept;}return reject;}
+        VerticalBox{padding:20px;spacing:12px;
+            Text{text:root.deleting ? (root.english ? "Delete terminal" : "删除终端") : root.editing ? (root.english ? "Edit terminal" : "编辑终端") : (root.english ? "New terminal" : "新建终端");color:root.text-color;font-weight:700;font-size:18px;}
+            if root.deleting:Text{text:root.name + "\n" + (root.english ? "Deleting closes all tabs for this terminal." : "删除后将关闭此终端的全部标签。");color:root.text-color;wrap:word-wrap;}
+            ScrollView{visible:!root.deleting;vertical-stretch:1;
+                VerticalBox{padding:0px;spacing:10px;
+                    Text{text:root.english ? "Type" : "终端类型";color:root.text-color;}
+                    kind-input:=ComboBox{model:["SSH","CMD","PowerShell","Git Bash"];current-index<=>root.kind;enabled:!root.editing && !root.busy;selected(value)=>{root.kind-change(self.current-index);}}
+                    HorizontalBox{visible:root.kind==0;spacing:12px;padding:0px;
+                        VerticalBox{padding:0px;spacing:4px;Text{text:root.english ? "Host *" : "主机 *";color:root.text-color;}host-input:=LineEdit{text<=>root.host;enabled:!root.busy;}}
+                        VerticalBox{padding:0px;spacing:4px;width:110px;Text{text:root.english ? "Port *" : "端口 *";color:root.text-color;}port-input:=LineEdit{text<=>root.port;enabled:!root.busy;}}
+                    }
+                    HorizontalBox{spacing:12px;padding:0px;
+                        VerticalBox{padding:0px;spacing:4px;Text{text:root.english ? "Name" : "名称";color:root.text-color;}name-input:=LineEdit{text<=>root.name;enabled:!root.busy;}}
+                        VerticalBox{padding:0px;spacing:4px;Text{text:root.english ? "Group" : "分组";color:root.text-color;}group-input:=GroupField{text<=>root.group;active<=>root.group-active;choices:root.groups;english:root.english;busy:root.busy;surface:root.surface;text-color:root.text-color;accent:root.accent;opened=>{root.group-choices-opened();}}}
+                    }
+                    HorizontalBox{visible:root.kind==0;spacing:12px;padding:0px;
+                        VerticalBox{padding:0px;spacing:4px;Text{text:root.english ? "Authentication" : "认证方式";color:root.text-color;}auth-input:=ComboBox{model:[root.english ? "Password" : "密码",root.english ? "Private key" : "私钥"];current-index<=>root.auth;enabled:!root.busy;}}
+                        VerticalBox{padding:0px;spacing:4px;Text{text:root.english ? "Username *" : "账号 *";color:root.text-color;}username-input:=LineEdit{text<=>root.username;enabled:!root.busy;}}
+                    }
+                    VerticalBox{visible:root.kind!=0;padding:0px;spacing:4px;
+                        Text{text:root.english ? "Starting directory (optional)" : "起始目录（可选）";color:root.text-color;}
+                        HorizontalBox{padding:0px;spacing:4px;directory-input:=LineEdit{text<=>root.directory;enabled:!root.busy;}browse-button:=Button{width:36px;text:"…";accessible-label:root.english ? "Choose directory" : "选择目录";enabled:!root.busy;clicked=>{root.browse();}}}
+                        admin-input:=CheckBox{text:root.english ? "Run as administrator" : "以管理员身份运行";checked<=>root.admin;enabled:!root.busy;}
+                    }
+                    Text{visible:root.kind==0;text:root.english ? "Credentials are entered only in the Windows security window. Security actions use the saved session." : "凭据仅在 Windows 安全窗口输入。安全操作使用已保存的会话。";color:root.text-color;wrap:word-wrap;}
+                    HorizontalBox{visible:root.kind==0 && root.editing;padding:0px;spacing:8px;
+                        credentials:=Button{text:root.english ? "Securely change credentials" : "安全更换凭据";enabled:!root.busy;clicked=>{root.security(false);}}
+                        verify:=Button{text:root.english ? "Review host fingerprint" : "核对主机指纹";enabled:!root.busy;clicked=>{root.security(true);}}
+                    }
+                    if root.message!="":Text{text:root.message;color:root.text-color;wrap:word-wrap;}
+                }
+            }
+            if root.error!="":Text{text:root.error;color:root.text-color;wrap:word-wrap;}
+            if root.busy:Text{text:root.english ? "Please finish security confirmation or wait for the operation." : "请完成安全确认或等待操作结束。";color:root.text-color;wrap:word-wrap;}
+            HorizontalBox{padding:0px;spacing:10px;Rectangle{horizontal-stretch:1;}
+                cancel-button:=Button{text:root.english ? "Cancel" : "取消";enabled:!root.busy;clicked=>{root.cancel();}}
+                save-button:=Button{text:root.deleting ? (root.english ? "Delete" : "删除") : (root.english ? "Save" : "保存");enabled:!root.busy;clicked=>{root.save();}}
+            }
+        }
+    }
+}
+export component SessionMenu inherits Rectangle {
+    in property<bool> group;in property<bool> english;in property<bool> local;in property<bool> saved;in property<bool> favorite;in property<color> surface;in property<color> text-color;in property<color> accent;
+    callback action(int);
+    public function focus-default(){if root.group{group-rename.focus();}else{connect.focus();}}
+    public function next(back:bool){if root.group{if group-rename.has-focus{group-delete.focus();}else{group-rename.focus();}return;}
+        if !back{if connect.has-focus{if root.local{normal.focus();}else if root.saved{copy.focus();}else{favorite.focus();}}else if normal.has-focus{admin.focus();}else if admin.has-focus{if root.saved{copy.focus();}else{favorite.focus();}}else if copy.has-focus{edit.focus();}else if edit.has-focus{favorite.focus();}else if favorite.has-focus{if root.saved{refresh.focus();}else{connect.focus();}}else if refresh.has-focus{delete.focus();}else{connect.focus();}}
+        else{if connect.has-focus{if root.saved{delete.focus();}else{favorite.focus();}}else if delete.has-focus{refresh.focus();}else if refresh.has-focus{favorite.focus();}else if favorite.has-focus{if root.saved{edit.focus();}else if root.local{admin.focus();}else{connect.focus();}}else if edit.has-focus{copy.focus();}else if copy.has-focus{if root.local{admin.focus();}else{connect.focus();}}else if admin.has-focus{normal.focus();}else{connect.focus();}}
+    }
+    out property<int> focused:group-rename.has-focus ? 10 : group-delete.has-focus ? 11 : connect.has-focus ? 0 : normal.has-focus ? 1 : admin.has-focus ? 2 : copy.has-focus ? 6 : edit.has-focus ? 4 : favorite.has-focus ? 3 : refresh.has-focus ? 7 : delete.has-focus ? 5 : -1;
+    background:root.surface;border-width:1px;border-color:root.accent.with-alpha(0.4);border-radius:6px;
+    scope:=FocusScope{key-pressed(e)=>{if e.text==Key.Tab||e.text==Key.DownArrow||e.text==Key.UpArrow{root.next(e.text==Key.UpArrow||e.modifiers.shift);return accept;}return reject;}
+        VerticalBox{padding:6px;spacing:4px;
+            group-rename:=Button{visible:root.group;text:root.english ? "Rename group" : "重命名分组";clicked=>{root.action(10);}}
+            group-delete:=Button{visible:root.group;text:root.english ? "Delete group" : "删除分组";clicked=>{root.action(11);}}
+            connect:=Button{visible:!root.group;text:root.local ? (root.english ? "Start" : "启动") : (root.english ? "Connect" : "连接");clicked=>{root.action(0);}}
+            normal:=Button{visible:!root.group && root.local;text:root.english ? "Start normally" : "普通权限启动";clicked=>{root.action(1);}}
+            admin:=Button{visible:!root.group && root.local;text:root.english ? "Start as administrator" : "管理员启动";clicked=>{root.action(2);}}
+            copy:=Button{visible:!root.group && root.saved;text:root.english ? "Copy terminal information" : "复制终端信息";clicked=>{root.action(6);}}
+            edit:=Button{visible:!root.group && root.saved;text:root.english ? "Edit" : "编辑";clicked=>{root.action(4);}}
+            favorite:=Button{visible:!root.group;text:root.favorite ? (root.english ? "Unfavorite" : "取消收藏") : (root.english ? "Favorite" : "收藏");clicked=>{root.action(3);}}
+            refresh:=Button{visible:!root.group && root.saved;text:root.english ? "Refresh" : "刷新";clicked=>{root.action(7);}}
+            delete:=Button{visible:!root.group && root.saved;text:root.english ? "Delete" : "删除";clicked=>{root.action(5);}}
+        }
+    }
+}

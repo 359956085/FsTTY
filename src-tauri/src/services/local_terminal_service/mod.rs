@@ -15,7 +15,7 @@ mod windows;
 
 use super::lightweight_mode_service::{LightweightTerminalBridge, TerminalBridgeEnd};
 use crate::models::{
-    AppError, LocalSession, LocalShellAvailability, LocalTerminalInfo, SshConnection, TerminalEvent,
+    AppError, LocalSession, LocalShellAvailability, LocalTerminalInfo, SshConnection,
 };
 use protocol::{Request, Response, Startup};
 use std::{
@@ -23,8 +23,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::ipc::Channel;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub fn run_host(arguments: &[String]) -> Result<(), String> {
@@ -50,8 +49,18 @@ struct Entry {
     request_id: String,
     runtime_id: String,
     cancel: CancellationToken,
+    done: watch::Receiver<Option<Result<(), String>>>,
     input: mpsc::Sender<Request>,
     bridge: LightweightTerminalBridge,
+}
+struct HostCompletion(watch::Sender<Option<Result<(), String>>>);
+impl Drop for HostCompletion {
+    fn drop(&mut self) {
+        if self.0.borrow().is_none() {
+            self.0
+                .send_replace(Some(Err("本地终端收尾任务中断".into())));
+        }
+    }
 }
 #[derive(Default)]
 struct Registry {
@@ -151,6 +160,23 @@ impl LocalTerminalService {
             entry.cancel.cancel();
         }
     }
+    pub async fn stop_and_wait(&self, id: &str) -> Result<(), AppError> {
+        let entry = self.registry.lock().unwrap().entries.get(id).cloned();
+        if let Some(mut entry) = entry {
+            entry.cancel.cancel();
+            loop {
+                if let Some(result) = entry.done.borrow_and_update().clone() {
+                    return result.map_err(AppError::Connection);
+                }
+                entry
+                    .done
+                    .changed()
+                    .await
+                    .map_err(|_| AppError::Connection("本地终端收尾任务中断".into()))?;
+            }
+        }
+        Ok(())
+    }
     pub fn stop_session(&self, id: &str) {
         let registry = self.registry.lock().unwrap();
         for entry in registry
@@ -183,16 +209,14 @@ impl LocalTerminalService {
         }
     }
     pub async fn write(&self, id: &str, data: String) -> Result<(), AppError> {
+        self.write_bytes(id, data.into_bytes()).await
+    }
+
+    pub async fn write_bytes(&self, id: &str, data: Vec<u8>) -> Result<(), AppError> {
         if data.len() > protocol::MAX_INPUT {
             return Err(AppError::Validation("本地终端输入过大".into()));
         }
-        self.send(
-            id,
-            Request::Input {
-                data: data.into_bytes(),
-            },
-        )
-        .await
+        self.send(id, Request::Input { data }).await
     }
     pub async fn resize(&self, id: &str, columns: u32, rows: u32) -> Result<(), AppError> {
         if !protocol::dimensions(columns, rows) {
@@ -224,7 +248,7 @@ impl LocalTerminalService {
         columns: u32,
         rows: u32,
         elevated: Option<bool>,
-        channel: Channel<TerminalEvent>,
+        channel: impl Into<crate::terminal_events::TerminalEvents>,
         highlight_enabled: bool,
     ) -> Result<SshConnection, AppError> {
         if uuid::Uuid::parse_str(&runtime_id).is_err()
@@ -296,7 +320,7 @@ impl LocalTerminalService {
                 runtime_id,
                 &request_id,
                 startup,
-                channel,
+                channel.into(),
                 cancel,
             )
             .await;
@@ -311,7 +335,7 @@ impl LocalTerminalService {
         runtime_id: String,
         request_id: &str,
         startup: Startup,
-        channel: Channel<TerminalEvent>,
+        channel: crate::terminal_events::TerminalEvents,
         cancel: CancellationToken,
     ) -> Result<SshConnection, AppError> {
         let mut pipe = windows::listener(request_id)
@@ -393,6 +417,7 @@ impl LocalTerminalService {
             }),
         };
         let bridge = LightweightTerminalBridge::new(connection.connection_id.clone(), channel);
+        let (completion, done) = watch::channel(None);
         let (input, mut messages) = mpsc::channel(16);
         {
             let mut registry = self.registry.lock().unwrap();
@@ -406,6 +431,7 @@ impl LocalTerminalService {
                     request_id: request_id.into(),
                     runtime_id,
                     cancel: cancel.clone(),
+                    done: done.clone(),
                     input,
                     bridge: bridge.clone(),
                 },
@@ -416,6 +442,7 @@ impl LocalTerminalService {
         let recorder = self.recorder.clone();
         let command_token = commands.map(|v| v.token);
         tokio::spawn(async move {
+            let completion = HostCompletion(completion);
             let (mut reader, mut writer) = tokio::io::split(pipe);
             let write = async {
                 while let Some(message) = messages.recv().await {
@@ -471,7 +498,16 @@ impl LocalTerminalService {
             };
             // The host owns a job with KILL_ON_JOB_CLOSE, so its entire process
             // tree is reclaimed even when the host or GUI terminates abruptly.
-            drop(child);
+            let stopped = tokio::task::spawn_blocking(move || child.stop_and_wait()).await;
+            let result = match stopped {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            };
+            let end = match &result {
+                Ok(()) => end,
+                Err(message) => TerminalBridgeEnd::Error(message.clone()),
+            };
+            completion.0.send_replace(Some(result));
             service.registry.lock().unwrap().entries.remove(&id);
             let _ = bridge.emit_end(end).await;
         });
@@ -484,7 +520,7 @@ impl LocalTerminalService {
         _: String,
         _: &str,
         _: Startup,
-        _: Channel<TerminalEvent>,
+        _: crate::terminal_events::TerminalEvents,
         _: CancellationToken,
     ) -> Result<SshConnection, AppError> {
         Err(AppError::Connection("本地终端仅支持 Windows".into()))

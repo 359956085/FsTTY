@@ -129,6 +129,7 @@ pub fn prepare_log_directory(app_data_dir: &Path, log_dir: &Path) -> Result<(), 
     cleanup_expired_logs(log_dir, local_date()).map_err(|error| format!("无法清理旧日志：{error}"))
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn tauri_plugin<R: tauri::Runtime>(log_dir: PathBuf) -> tauri::plugin::TauriPlugin<R> {
     use tauri_plugin_log::{fern, Target, TargetKind};
     let output = fern::Output::writer(Box::new(DailyLogWriter::new(log_dir, "fstty")), "\n");
@@ -142,7 +143,6 @@ pub fn tauri_plugin<R: tauri::Runtime>(log_dir: PathBuf) -> tauri::plugin::Tauri
 }
 
 pub fn init_stdio(log_dir: PathBuf) -> Result<(), String> {
-    use tauri_plugin_log::fern;
     fern::Dispatch::new()
         .level(log::LevelFilter::Info)
         .format(|out, message, record| {

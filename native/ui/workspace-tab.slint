@@ -1,0 +1,17 @@
+import {HorizontalBox,Button} from "std-widgets.slint";
+export component WorkspaceTab inherits Rectangle {
+    in property<string> id;in property<string> title;in property<bool> selected;in property<bool> english;in property<color> accent;in property<color> text-color;
+    in property<string> focus-request;in property<int> focus-serial;
+    callback choose();callback close();callback context(float,float);callback navigate(int);callback focused(bool);
+    changed focus-serial=>{if root.focus-request==root.id{scope.focus();}}
+    min-width:100px;preferred-width:170px;max-width:220px;horizontal-stretch:0;
+    background:root.selected ? root.accent.with-alpha(0.14) : transparent;
+    scope:=FocusScope{width:1px;height:1px;changed has-focus=>{root.focused(self.has-focus);}
+        key-pressed(e)=>{if e.text==Key.Menu||(e.text==Key.F10&&e.modifiers.shift){root.context(root.absolute-position.x/1px,(root.absolute-position.y+root.height)/1px);return accept;}if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}if e.text==Key.LeftArrow{root.navigate(-1);return accept;}if e.text==Key.RightArrow{root.navigate(1);return accept;}if e.text==Key.Home{root.navigate(-2);return accept;}if e.text==Key.End{root.navigate(2);return accept;}if e.text==Key.Return||e.text==" "{root.choose();return accept;}return reject;}
+    }
+    Text{x:10px;width:parent.width - 42px;height:parent.height;text:root.title;color:root.text-color;vertical-alignment:center;overflow:elide;}
+    TouchArea{width:parent.width - 30px;clicked=>{scope.focus();root.choose();}pointer-event(e)=>{if e.kind==PointerEventKind.up&&e.button==PointerEventButton.right{root.context((self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}}}
+    close-button:=Button{x:parent.width - 30px;y:(parent.height - self.height)/2;width:28px;text:"×";accessible-label:root.english ? "Close tab" : "关闭标签";clicked=>{root.close();}changed has-focus=>{root.focused(self.has-focus);}}
+    if scope.has-focus:Rectangle{border-width:1px;border-color:root.accent;background:transparent;}
+    if root.selected:Rectangle{y:parent.height - 2px;height:2px;width:parent.width;background:root.accent;}
+}

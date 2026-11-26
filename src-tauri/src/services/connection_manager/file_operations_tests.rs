@@ -344,6 +344,9 @@ impl Fixture {
         let manager = ConnectionManager::new(&directory);
         let connection = Uuid::new_v4().to_string();
         let mut entry = ConnectionEntry {
+            close: Default::default(),
+            terminal_stop: None,
+            terminal_done: None,
             session_id: Uuid::new_v4().to_string(),
             username: "fixture".into(),
             handle: Arc::new(Mutex::new(handle)),
@@ -600,8 +603,17 @@ async fn sftp_disconnect_drains_partial_upload_before_releasing_transport() {
     .unwrap();
     assert!(!close.is_finished());
     assert!(f.service.start(f.manager.clone(), request()).await.is_err());
+    // Cancelling the original close observer must not interrupt cleanup.
+    close.abort();
+    let _ = close.await;
     release.cancel();
-    close.await.unwrap();
+    time::timeout(Duration::from_secs(4), async {
+        while f.manager.entry(&f.connection).await.is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     {
         let fs = f.fs.lock().unwrap();
         assert_eq!(fs.entries.keys().cloned().collect::<Vec<_>>(), initial);
@@ -929,7 +941,7 @@ async fn sftp_permission_cancel_preserves_completed_changes_and_summary_can_reat
     .unwrap();
     let attached = f
         .service
-        .attach(&job.job_id, tauri::ipc::Channel::new(|_| Ok(())))
+        .attach(&job.job_id, crate::event_sink::EventSink::new(|_| Ok(())))
         .await
         .unwrap();
     assert_eq!(

@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "host_input_fixture.rs"]
+mod input_fixture;
 use super::{
     discovery,
     pipe::DuplexPipe,
@@ -190,6 +193,8 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
         std::env::set_var("CLINK_NO_REMOTE_COLORING", "1");
     }
     let program = discovery::resolve(startup.shell)?;
+    #[cfg(test)]
+    let program = input_fixture::program(startup.shell, program);
     let highlight = super::highlighting::prepare(
         startup.shell,
         &program.args.join(" "),
@@ -199,6 +204,16 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
         startup.history_token.as_deref(),
         startup.command_token.as_deref(),
     );
+    #[cfg(test)]
+    let highlight = {
+        let mut options = highlight;
+        if std::env::var_os("FSTTY_TEST_HOST_BARE_BASH").is_some()
+            && startup.shell == crate::models::LocalShell::GitBash
+        {
+            options.arguments = input_fixture::bash_arguments().into();
+        }
+        options
+    };
     let (input_read, mut input_write) = anonymous_pipe()?;
     let (mut output_read, output_write) = anonymous_pipe()?;
     let mut raw_console = 0;
@@ -206,12 +221,16 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
         X: startup.columns as i16,
         Y: startup.rows as i16,
     };
+    #[cfg(not(test))]
+    let flags = 0;
+    #[cfg(test)]
+    let flags = input_fixture::conpty_flags();
     let hr = unsafe {
         CreatePseudoConsole(
             size,
             input_read.as_raw_handle(),
             output_write.as_raw_handle(),
-            0,
+            flags,
             &mut raw_console,
         )
     };
@@ -252,11 +271,8 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
     // when FsTTY was launched by a process with redirected standard streams.
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.lpAttributeList = attributes.0.as_mut_ptr().cast();
-    let mut command = windows::wide(format!(
-        "{} {}",
-        windows::quote(&program.path),
-        highlight.arguments
-    ));
+    let command_line = format!("{} {}", windows::quote(&program.path), highlight.arguments);
+    let mut command = windows::wide(command_line);
     let directory = windows::wide(&startup.directory);
     // Git's login profile respects the selected directory when this is set.
     // The host is dedicated to this terminal and launches exactly one shell.
@@ -311,6 +327,8 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
                     "local-history stage={stage}: shell initialization unavailable"
                 ));
             }
+            #[cfg(test)]
+            input_fixture::trace("out", &buffer[..size]);
             for (sequence, command) in command_observer.observe(&buffer[..size]) {
                 if forwarding
                     && output_tx
@@ -384,7 +402,19 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(16);
     std::thread::spawn(move || {
         for data in input_rx {
-            if input_write.write_all(&data).is_err() {
+            #[cfg(test)]
+            input_fixture::trace("input-before", &data);
+            let written = input_write.write_all(&data);
+            #[cfg(test)]
+            input_fixture::trace(
+                if written.is_ok() {
+                    "input-written"
+                } else {
+                    "input-error"
+                },
+                &data,
+            );
+            if written.is_err() {
                 break;
             }
         }
@@ -412,6 +442,8 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
                 if dimensions == (columns, rows) {
                     continue;
                 }
+                #[cfg(test)]
+                input_fixture::trace("resize-start", format!("{columns}:{rows}").as_bytes());
                 let result = ResizePseudoConsole(
                     console.0,
                     COORD {
@@ -419,6 +451,8 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
                         Y: rows as i16,
                     },
                 );
+                #[cfg(test)]
+                input_fixture::trace("resize-end", format!("{result}").as_bytes());
                 if result >= 0 {
                     dimensions = (columns, rows);
                 }

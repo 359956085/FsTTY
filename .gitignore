@@ -47,3 +47,4 @@ artifacts/
 *.sig
 *.key
 *.private-key
+native/target/

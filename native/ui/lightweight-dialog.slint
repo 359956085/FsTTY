@@ -1,0 +1,15 @@
+import {VerticalBox,HorizontalBox,Button,CheckBox} from "std-widgets.slint";
+export component LightweightDialog inherits Rectangle {
+ in property<bool> english;in property<color> surface;in property<color> text-color;
+ in-out property<bool> skip;callback confirm(bool);callback cancel();
+ background:root.surface;
+ out property<int> focused:cancel-button.has-focus ? 0 : enter-button.has-focus ? 1 : 2;
+ public function focus-default(){cancel-button.focus();}
+ public function advance(back:bool){let next=mod(root.focused+(back ? 2 : 1),3);if next==0{cancel-button.focus();}else if next==1{enter-button.focus();}else{skip-box.focus();}}
+ VerticalBox {padding:24px;spacing:16px;
+  Text{text:root.english ? "Enter lightweight mode" : "进入轻量模式";color:root.text-color;font-size:20px;font-weight:700;}
+  Text{text:root.english ? "The window closes while terminals and background tasks keep running. Use the FsTTY tray icon to restore the same workspace or exit." : "关闭主窗口，终端连接和后台任务继续运行。通过 FsTTY 托盘图标恢复原工作区或退出。";color:root.text-color;wrap:word-wrap;}
+  skip-box:=CheckBox{text:root.english ? "Do not ask again" : "不再询问";checked<=>root.skip;}
+  HorizontalBox {Rectangle{horizontal-stretch:1;}cancel-button:=Button{text:root.english ? "Cancel" : "取消";clicked=>{root.cancel();}}enter-button:=Button{text:root.english ? "Enter" : "进入";clicked=>{root.confirm(root.skip);}}}
+ }
+}

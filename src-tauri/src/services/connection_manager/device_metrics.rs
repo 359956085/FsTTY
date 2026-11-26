@@ -6,7 +6,7 @@ use crate::services::DeviceService;
 mod tests;
 
 impl ConnectionManager {
-    pub(crate) async fn device_metrics_snapshot(
+    pub async fn device_metrics_snapshot(
         &self,
         connection_id: &str,
     ) -> Result<DeviceMetricsSnapshot, AppError> {
@@ -44,7 +44,7 @@ impl ConnectionManager {
         });
     }
 
-    pub(crate) async fn shutdown_device_metrics(&self) {
+    pub async fn shutdown_device_metrics(&self) {
         self.inner
             .device_metrics_stopped
             .store(true, Ordering::Release);

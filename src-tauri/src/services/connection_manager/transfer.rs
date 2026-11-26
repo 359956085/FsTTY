@@ -5,6 +5,7 @@ use super::remote_files::{map_sftp_read_error, RemoteReadKind};
 use super::{
     open_sftp, ConnectionManager, MAX_REMOTE_PATH_BYTES, SFTP_TIMEOUT, TRANSFER_BUFFER_BYTES,
 };
+use crate::event_sink::EventSink as Channel;
 use crate::models::{AppError, TransferEvent, TransferJobDirection};
 use russh_sftp::{client::SftpSession, protocol::OpenFlags};
 use std::{
@@ -13,7 +14,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::ipc::Channel;
 use tokio::{
     fs::{File as LocalFile, OpenOptions as TokioOpenOptions},
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},

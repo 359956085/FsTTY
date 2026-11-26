@@ -8,12 +8,16 @@ use super::connection_paths::{
     remote_parent_path, resolve_remote_child, resolve_remote_move_target, validate_remote_name,
 };
 #[cfg(test)]
+use crate::event_sink::EventSink as Channel;
+#[cfg(test)]
 use crate::models::PrivateKeySource;
+#[cfg(test)]
+use crate::models::TerminalEvent;
 #[cfg(test)]
 use crate::models::TransferEvent;
 use crate::models::{
     AppError, ConnectResult, CredentialKind, HostKeyChallenge, HostKeyChange, SessionAuth,
-    ShellName, SshConnection, StoredSession, TerminalEvent,
+    ShellName, SshConnection, StoredSession,
 };
 use crate::services::CredentialService;
 use russh::client;
@@ -34,7 +38,6 @@ use std::sync::{
     Arc, Mutex as StdMutex,
 };
 use std::time::{Duration, Instant};
-use tauri::ipc::Channel;
 use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 use tokio::time;
 use uuid::Uuid;
@@ -48,6 +51,8 @@ mod authentication;
 #[cfg(all(test, windows))]
 mod batch_tests;
 mod device_metrics;
+#[cfg(test)]
+mod native_tests;
 mod remote_files;
 mod terminal_io;
 mod transfer;
@@ -140,6 +145,9 @@ struct ConnectionRegistry {
 }
 
 struct ConnectionEntry {
+    close: fstty_core::CloseCoordinator,
+    terminal_stop: Option<tokio_util::sync::CancellationToken>,
+    terminal_done: Option<tokio_util::sync::CancellationToken>,
     session_id: String,
     username: String,
     handle: Arc<Mutex<client::Handle<SshClient>>>,
@@ -637,7 +645,7 @@ impl ConnectionManager {
         mut session: StoredSession,
         columns: u32,
         rows: u32,
-        events: Channel<TerminalEvent>,
+        events: impl Into<crate::terminal_events::TerminalEvents>,
         credentials: &CredentialService,
         one_time_login: Option<OneTimeLogin>,
     ) -> Result<ConnectResult, AppError> {
@@ -654,7 +662,7 @@ impl ConnectionManager {
                 session.clone(),
                 columns,
                 rows,
-                events,
+                events.into(),
                 ConnectionCredentialInput {
                     service: credentials,
                     one_time: one_time_login.credential,
@@ -682,7 +690,7 @@ impl ConnectionManager {
         session: StoredSession,
         columns: u32,
         rows: u32,
-        events: Channel<TerminalEvent>,
+        events: crate::terminal_events::TerminalEvents,
         credential_input: ConnectionCredentialInput<'_>,
         cancellation: &Arc<ConnectCancellation>,
     ) -> Result<ConnectResult, AppError> {
@@ -737,9 +745,14 @@ impl ConnectionManager {
 
         let connection_id = Uuid::new_v4().to_string();
         let (terminal_tx, terminal_rx) = mpsc::channel(128);
+        let terminal_stop = tokio_util::sync::CancellationToken::new();
+        let terminal_done = tokio_util::sync::CancellationToken::new();
         let terminal_bridge = LightweightTerminalBridge::new(connection_id.clone(), events);
         let handle = Arc::new(Mutex::new(handle));
         let entry = Arc::new(ConnectionEntry {
+            close: Default::default(),
+            terminal_stop: Some(terminal_stop.clone()),
+            terminal_done: Some(terminal_done.clone()),
             session_id: session.id.clone(),
             username: session.username.clone(),
             handle,
@@ -760,14 +773,17 @@ impl ConnectionManager {
         let manager = self.clone();
         let worker_connection_id = connection_id.clone();
         tokio::spawn(async move {
+            let done = terminal_done.drop_guard();
             run_terminal(
                 terminal_reader,
                 terminal_writer,
                 terminal_rx,
                 terminal_bridge,
                 pending_terminal_messages.messages,
+                terminal_stop,
             )
             .await;
+            drop(done);
             manager.finish_connection(&worker_connection_id).await;
         });
 
@@ -844,6 +860,9 @@ impl ConnectionManager {
         let (browser_sftp, home_path) = Self::browser_sftp_and_home_path(&mut handle).await;
         let connection_id = Uuid::new_v4().to_string();
         let entry = Arc::new(ConnectionEntry {
+            close: Default::default(),
+            terminal_stop: None,
+            terminal_done: None,
             session_id: session.id.clone(),
             username: session.username.clone(),
             handle: Arc::new(Mutex::new(handle)),
@@ -1014,6 +1033,13 @@ impl ConnectionManager {
             for id in ids {
                 if registry.connections.contains_key(id) {
                     registry.closing.insert(id.clone());
+                    if let Some(stop) = registry
+                        .connections
+                        .get(id)
+                        .and_then(|entry| entry.terminal_stop.as_ref())
+                    {
+                        stop.cancel();
+                    }
                 }
             }
         }
@@ -1039,15 +1065,8 @@ impl ConnectionManager {
     }
 
     async fn finish_connection(&self, connection_id: &str) {
-        self.drain_connections(&HashSet::from([connection_id.to_owned()]))
+        self.close_connections(HashSet::from([connection_id.to_owned()]))
             .await;
-        if let Some(entry) = self.take_connection(connection_id).await {
-            self.cancel_connection_transfers(connection_id).await;
-            let handle = entry.handle.lock().await;
-            let _ = handle
-                .disconnect(Disconnect::ByApplication, "", "zh-CN")
-                .await;
-        }
     }
 }
 
@@ -1592,16 +1611,14 @@ mod tests {
         let terminal_output = Arc::new(StdMutex::new(Vec::new()));
         let terminal_output_sink = terminal_output.clone();
         let terminal_events = Channel::<TerminalEvent>::new(move |body| {
-            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
-                let value = serde_json::from_str::<serde_json::Value>(&json).ok();
-                let data = value
-                    .as_ref()
-                    .filter(|value| value["kind"] == "data")
-                    .and_then(|value| value["data"].as_str())
-                    .and_then(|value| BASE64_STANDARD.decode(value).ok());
-                if let (Some(data), Ok(mut output)) = (data, terminal_output_sink.lock()) {
-                    output.extend_from_slice(&data);
-                }
+            let value = serde_json::to_value(body).ok();
+            let data = value
+                .as_ref()
+                .filter(|value| value["kind"] == "data")
+                .and_then(|value| value["data"].as_str())
+                .and_then(|value| BASE64_STANDARD.decode(value).ok());
+            if let (Some(data), Ok(mut output)) = (data, terminal_output_sink.lock()) {
+                output.extend_from_slice(&data);
             }
             Ok(())
         });

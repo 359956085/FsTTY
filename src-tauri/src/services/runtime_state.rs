@@ -1,0 +1,92 @@
+//! Shared business graph. No GUI lifecycle, updater or UI framework.
+use super::{
+    AutostartService, CommandHistoryService, ConnectionManager, CredentialService, DeviceService,
+    LightweightModeService, LocalTerminalService, McpAuditService, McpCommandPolicyService,
+    McpOperationLockService, SessionService, SettingsService,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex as StdMutex},
+};
+use tokio::sync::Mutex;
+#[derive(Clone)]
+pub struct RuntimeServices {
+    pub autostart_service: AutostartService,
+    pub app_data_directory: PathBuf,
+    pub log_directory: PathBuf,
+    pub command_history_service: Arc<StdMutex<CommandHistoryService>>,
+    pub session_service: Arc<Mutex<SessionService>>,
+    pub credential_service: CredentialService,
+    pub connection_manager: ConnectionManager,
+    pub local_terminal_service: LocalTerminalService,
+    pub device_service: DeviceService,
+    pub lightweight_mode_service: LightweightModeService,
+    pub settings_service: Arc<StdMutex<SettingsService>>,
+    pub mcp_command_policy_service: Arc<StdMutex<McpCommandPolicyService>>,
+    pub mcp_http_runtime: crate::mcp::McpHttpRuntime,
+    // 覆盖设置、令牌及本地配置的完整事务，避免客户端写入过期端口或凭据。
+    pub mcp_configuration_lock: Arc<Mutex<()>>,
+    pub mcp_audit_service: McpAuditService,
+    pub mcp_operation_lock_service: McpOperationLockService,
+}
+
+impl RuntimeServices {
+    pub fn new(app_data_dir: PathBuf) -> Self {
+        let settings = SettingsService::load(&app_data_dir);
+        Self::initialize(app_data_dir, settings, false)
+    }
+
+    pub(crate) fn for_stdio(app_data_dir: PathBuf, settings: SettingsService) -> Self {
+        Self::initialize(app_data_dir, settings, true)
+    }
+
+    fn initialize(
+        app_data_dir: PathBuf,
+        mut settings_service: SettingsService,
+        stdio: bool,
+    ) -> Self {
+        let log_directory = app_data_dir.join("logs");
+        let legacy_permissions = settings_service.get().mcp_group_permissions;
+        let policy_service = McpCommandPolicyService::load(&app_data_dir, legacy_permissions);
+        if let Ok(permissions) = policy_service.list_permissions() {
+            if stdio {
+                settings_service.set_mcp_permissions_in_memory(permissions);
+            } else if let Err(error) = settings_service.externalize_mcp_permissions(permissions) {
+                log::error!("无法从设置文件移除已迁移的 MCP 权限：{error}");
+            }
+        }
+        let settings_service = Arc::new(StdMutex::new(settings_service));
+        let command_history_service =
+            Arc::new(StdMutex::new(CommandHistoryService::load(&app_data_dir)));
+        let session_service = if stdio {
+            SessionService::readonly(&app_data_dir)
+        } else {
+            SessionService::load(&app_data_dir)
+        };
+        #[cfg(all(windows, not(test)))]
+        let session_service = session_service.with_settings(settings_service.clone());
+        Self {
+            autostart_service: AutostartService::default(),
+            app_data_directory: app_data_dir.clone(),
+            log_directory: log_directory.clone(),
+            command_history_service: command_history_service.clone(),
+            session_service: Arc::new(Mutex::new(session_service)),
+            credential_service: CredentialService::new(),
+            connection_manager: ConnectionManager::new_with_settings(
+                &app_data_dir,
+                settings_service.clone(),
+            ),
+            device_service: DeviceService,
+            local_terminal_service: LocalTerminalService::with_command_history(
+                command_history_service,
+            ),
+            lightweight_mode_service: LightweightModeService::load(&app_data_dir),
+            settings_service,
+            mcp_command_policy_service: Arc::new(StdMutex::new(policy_service)),
+            mcp_http_runtime: crate::mcp::McpHttpRuntime::default(),
+            mcp_configuration_lock: Arc::new(Mutex::new(())),
+            mcp_audit_service: McpAuditService::new(&log_directory),
+            mcp_operation_lock_service: McpOperationLockService::new(&app_data_dir),
+        }
+    }
+}

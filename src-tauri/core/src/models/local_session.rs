@@ -40,7 +40,7 @@ pub enum WorkspaceSession {
     Local(LocalSession),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct WorkspaceSessionGroup {
     pub name: String,
     pub sessions: Vec<WorkspaceSession>,

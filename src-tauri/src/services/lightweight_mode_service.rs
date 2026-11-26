@@ -1,4 +1,5 @@
 use super::ConnectionManager;
+use crate::event_sink::EventSink as Channel;
 use crate::models::{
     AppError, BeginLightweightModeResult, LightweightModePhase, LightweightModeState,
     LightweightSnapshotKind, LightweightTerminalRequest, PreservedTerminalAttachment,
@@ -13,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tauri::ipc::Channel;
 use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -465,12 +465,27 @@ enum TerminalBridgeState {
 pub(super) struct LightweightTerminalBridge {
     connection_id: String,
     state: Arc<Mutex<TerminalBridgeState>>,
+    native: Option<fstty_core::TerminalOutputSender>,
 }
 
 impl LightweightTerminalBridge {
-    pub(super) fn new(connection_id: String, events: Channel<TerminalEvent>) -> Self {
+    pub(super) fn new(
+        connection_id: String,
+        events: impl Into<crate::terminal_events::TerminalEvents>,
+    ) -> Self {
+        let events = match events.into() {
+            crate::terminal_events::TerminalEvents::Encoded(events) => events,
+            crate::terminal_events::TerminalEvents::Native(sender) => {
+                return Self {
+                    connection_id,
+                    state: Arc::new(Mutex::new(TerminalBridgeState::Dead)),
+                    native: Some(sender),
+                }
+            }
+        };
         Self {
             connection_id,
+            native: None,
             state: Arc::new(Mutex::new(TerminalBridgeState::Attached(
                 TerminalSink::Standard(events),
             ))),
@@ -478,6 +493,9 @@ impl LightweightTerminalBridge {
     }
 
     pub(super) async fn emit_data(&self, data: &[u8]) -> Result<(), ()> {
+        if let Some(sender) = &self.native {
+            return sender.data(data).await.map_err(|_| ());
+        }
         let mut state = self.state.lock().await;
         match &mut *state {
             TerminalBridgeState::Attached(sink) => sink.send_data(&self.connection_id, data),
@@ -551,6 +569,15 @@ impl LightweightTerminalBridge {
     }
 
     pub(super) async fn emit_end(&self, end: TerminalBridgeEnd) -> Result<(), ()> {
+        if let Some(sender) = &self.native {
+            let event = match end {
+                TerminalBridgeEnd::Disconnected { exit_code, .. } => {
+                    fstty_core::TerminalOutput::Exited(exit_code)
+                }
+                TerminalBridgeEnd::Error(message) => fstty_core::TerminalOutput::Error(message),
+            };
+            return sender.send(event).await.map_err(|_| ());
+        }
         let mut state = self.state.lock().await;
         match &mut *state {
             TerminalBridgeState::Attached(sink) => {
@@ -859,6 +886,20 @@ impl LightweightModeService {
         }
     }
 
+    /// Native views retain SDK sessions directly; only share the compatible mode preferences.
+    pub(crate) fn native_preferences(&self) -> Result<(bool, bool), AppError> {
+        self.config
+            .lock()
+            .map(|c| (c.current.active, c.current.suppress_confirmation))
+            .map_err(|_| AppError::Internal("轻量模式设置锁已失效".into()))
+    }
+    pub(crate) fn native_save_preferences(
+        &self,
+        active: bool,
+        suppress: bool,
+    ) -> Result<(), AppError> {
+        self.set_config(active, suppress)
+    }
     pub fn starts_active(&self) -> bool {
         self.config
             .lock()
@@ -878,7 +919,7 @@ impl LightweightModeService {
         Ok(guard)
     }
 
-    pub(crate) async fn window_activation_guard(&self) -> OwnedRwLockReadGuard<()> {
+    pub async fn window_activation_guard(&self) -> OwnedRwLockReadGuard<()> {
         // 唤回允许发生在已分离状态，但必须等快照提交或回滚完全结束。
         // 许可持有到窗口显示完成，防止新的快照事务穿过建窗过程。
         self.gui_activity.clone().read_owned().await
@@ -1313,8 +1354,67 @@ fn validate_terminal_request(request: &LightweightTerminalRequest) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_preferences_share_compatible_store_and_rollback_without_legacy_snapshots() {
+        let directory = temp_directory();
+        let service = LightweightModeService::load(&directory);
+        assert_eq!(service.native_preferences().unwrap(), (false, false));
+        service.native_save_preferences(true, true).unwrap();
+        let before = fs::read(directory.join(STORE_FILE)).unwrap();
+        assert_eq!(
+            LightweightModeService::load(&directory)
+                .native_preferences()
+                .unwrap(),
+            (true, true)
+        );
+        fs::create_dir(directory.join(STORE_TEMP_FILE)).unwrap();
+        assert!(service.native_save_preferences(false, false).is_err());
+        assert_eq!(service.native_preferences().unwrap(), (true, true));
+        assert_eq!(before, fs::read(directory.join(STORE_FILE)).unwrap());
+        fs::remove_dir(directory.join(STORE_TEMP_FILE)).unwrap();
+        service.native_save_preferences(false, true).unwrap();
+        assert_eq!(
+            LightweightModeService::load(&directory)
+                .native_preferences()
+                .unwrap(),
+            (false, true)
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[tokio::test]
+    async fn native_output_preserves_binary_and_obeys_backpressure() {
+        let (sender, mut receiver) = fstty_core::terminal_channel();
+        let bridge = LightweightTerminalBridge::new("native".into(), sender);
+        let bytes = [0, 255, 27, 0x9b].repeat(512 * 1024);
+        let expected = bytes.clone();
+        let writer = tokio::spawn(async move {
+            bridge.emit_data(&bytes).await.unwrap();
+            bridge
+                .emit_end(TerminalBridgeEnd::Disconnected {
+                    exit_code: Some(17),
+                    message: String::new(),
+                })
+                .await
+                .unwrap();
+        });
+        tokio::task::yield_now().await;
+        assert!(!writer.is_finished());
+        let mut actual = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            match event {
+                fstty_core::TerminalOutput::Data(bytes) => actual.extend(bytes),
+                fstty_core::TerminalOutput::Exited(code) => {
+                    assert_eq!(code, Some(17));
+                    break;
+                }
+                fstty_core::TerminalOutput::Error(error) => panic!("{error}"),
+            }
+        }
+        writer.await.unwrap();
+        assert_eq!(actual, expected);
+    }
     use serde_json::Value;
-    use tauri::ipc::InvokeResponseBody;
 
     fn temp_directory() -> PathBuf {
         std::env::temp_dir().join(format!("fstty-lightweight-{}", Uuid::new_v4()))
@@ -1420,12 +1520,10 @@ mod tests {
         let events = Arc::new(StdMutex::new(Vec::new()));
         let captured = events.clone();
         let channel = Channel::<T>::new(move |body| {
-            if let InvokeResponseBody::Json(json) = body {
-                captured
-                    .lock()
-                    .expect("事件存储锁应有效")
-                    .push(serde_json::from_str(&json).expect("事件应为 JSON"));
-            }
+            captured
+                .lock()
+                .expect("事件存储锁应有效")
+                .push(serde_json::to_value(body).expect("事件应为 JSON"));
             Ok(())
         });
         (channel, events)

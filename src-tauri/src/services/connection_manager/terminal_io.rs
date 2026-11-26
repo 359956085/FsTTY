@@ -3,15 +3,27 @@ use crate::services::lightweight_mode_service::{LightweightTerminalBridge, Termi
 
 impl ConnectionManager {
     pub async fn write_terminal(&self, connection_id: &str, data: String) -> Result<(), AppError> {
+        self.write_terminal_bytes(connection_id, data.into_bytes())
+            .await
+    }
+
+    pub async fn write_terminal_bytes(
+        &self,
+        connection_id: &str,
+        data: Vec<u8>,
+    ) -> Result<(), AppError> {
         if data.is_empty() || data.len() > MAX_TERMINAL_INPUT_BYTES {
             return Err(AppError::Validation("终端输入大小无效".to_owned()));
+        }
+        if !self.accepts_jobs(connection_id).await {
+            return Err(AppError::Connection("连接正在关闭".into()));
         }
         let entry = self.entry(connection_id).await?;
         entry
             .terminal_tx
             .as_ref()
             .ok_or_else(|| AppError::Connection("当前连接没有终端".to_owned()))?
-            .send(TerminalControl::Data(data.into_bytes()))
+            .send(TerminalControl::Data(data))
             .await
             .map_err(|_| AppError::Connection("终端连接已关闭".to_owned()))
     }
@@ -23,6 +35,9 @@ impl ConnectionManager {
         rows: u32,
     ) -> Result<(), AppError> {
         validate_terminal_size(columns, rows)?;
+        if !self.accepts_jobs(connection_id).await {
+            return Err(AppError::Connection("连接正在关闭".into()));
+        }
         let entry = self.entry(connection_id).await?;
         entry
             .terminal_tx
@@ -42,18 +57,32 @@ impl ConnectionManager {
     }
 
     async fn disconnect_connection(&self, connection_id: &str) -> Result<(), AppError> {
-        let Some(entry) = self.take_connection(connection_id).await else {
+        let Ok(entry) = self.entry(connection_id).await else {
             return Ok(());
         };
-        self.cancel_connection_transfers(connection_id).await;
-        if let Some(terminal_tx) = &entry.terminal_tx {
-            let _ = terminal_tx.send(TerminalControl::Close).await;
-        }
-        let handle = entry.handle.lock().await;
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "", "zh-CN")
-            .await;
-        Ok(())
+        let manager = self.clone();
+        let id = connection_id.to_owned();
+        let closing = entry.close.clone();
+        closing
+            .close(async move {
+                manager.cancel_connection_transfers(&id).await;
+                if let Some(stop) = &entry.terminal_stop {
+                    stop.cancel();
+                } else if let Some(terminal_tx) = &entry.terminal_tx {
+                    let _ = terminal_tx.send(TerminalControl::Close).await;
+                }
+                if let Some(done) = &entry.terminal_done {
+                    done.cancelled().await;
+                }
+                let handle = entry.handle.lock().await;
+                let _ = handle
+                    .disconnect(Disconnect::ByApplication, "", "zh-CN")
+                    .await;
+                manager.take_connection(&id).await;
+                Ok(())
+            })
+            .await
+            .map_err(|error| AppError::Connection(error.to_string()))
     }
 
     pub async fn disconnect_session(&self, session_id: &str) {
@@ -82,6 +111,14 @@ impl ConnectionManager {
     }
 
     pub(crate) async fn shutdown(&self) {
+        {
+            let pending = self.inner.connecting_sessions.lock().await;
+            for attempts in pending.values() {
+                for attempt in attempts {
+                    attempt.cancel();
+                }
+            }
+        }
         self.transfer_jobs().shutdown().await;
         let ids = self
             .inner
@@ -99,9 +136,17 @@ impl ConnectionManager {
         if connection_ids.is_empty() {
             return;
         }
-        self.drain_connections(&connection_ids).await;
-        for connection_id in connection_ids {
-            let _ = self.disconnect_connection(&connection_id).await;
+        // Dropping an IPC or SDK close observer must not strand SSH while
+        // file workers are still cleaning up within the shared deadline.
+        let manager = self.clone();
+        let cleanup = tokio::spawn(async move {
+            manager.drain_connections(&connection_ids).await;
+            for connection_id in connection_ids {
+                let _ = manager.disconnect_connection(&connection_id).await;
+            }
+        });
+        if let Err(error) = cleanup.await {
+            log::error!("connection cleanup driver failed: {error}");
         }
     }
 
@@ -290,6 +335,7 @@ pub(super) async fn run_terminal(
     controls: mpsc::Receiver<TerminalControl>,
     bridge: LightweightTerminalBridge,
     pending: VecDeque<ChannelMsg>,
+    stop: tokio_util::sync::CancellationToken,
 ) {
     // 拆开读写半通道：写入受远端窗口阻塞时，读取仍会持续推进并释放窗口。
     let reader = run_terminal_reader(terminal_reader, bridge.clone(), pending);
@@ -297,19 +343,24 @@ pub(super) async fn run_terminal(
     tokio::pin!(reader);
     tokio::pin!(writer);
     let end = tokio::select! {
+        biased;
+        _ = stop.cancelled() => TerminalEnd::ClientGone,
         end = &mut reader => end,
         end = &mut writer => end,
     };
-    match end {
+    let notification = match end {
         TerminalEnd::Disconnected { exit_code, message } => {
-            let _ = bridge
-                .emit_end(TerminalBridgeEnd::Disconnected { exit_code, message })
-                .await;
+            Some(TerminalBridgeEnd::Disconnected { exit_code, message })
         }
-        TerminalEnd::Error(message) => {
-            let _ = bridge.emit_end(TerminalBridgeEnd::Error(message)).await;
+        TerminalEnd::Error(message) => Some(TerminalBridgeEnd::Error(message)),
+        TerminalEnd::ClientGone => None,
+    };
+    if let Some(notification) = notification {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => {},
+            _ = bridge.emit_end(notification) => {},
         }
-        TerminalEnd::ClientGone => {}
     }
 }
 

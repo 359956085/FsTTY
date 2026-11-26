@@ -1,0 +1,24 @@
+[package]
+name = "fstty-native"
+version = "2.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+# Enabled only while validating the paired, not-yet-published SDK revision.
+sdk-next = []
+
+[dependencies]
+fstty-backend = { package = "fstty", path = "../src-tauri", default-features = false }
+fstty-core = { path = "../src-tauri/core" }
+slint = { version = "~1.19.0", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "unstable-winit-030", "unstable-fontique-012"] }
+slint-term = { git = "https://github.com/359956085/slint_term", rev = "2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2", default-features = false }
+slint-term-core = { git = "https://github.com/359956085/slint_term", rev = "2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2" }
+slint-term-transport = { git = "https://github.com/359956085/slint_term", rev = "2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+slint-build = "~1.19.0"

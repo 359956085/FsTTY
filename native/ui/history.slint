@@ -1,0 +1,23 @@
+import {VerticalBox,HorizontalBox,LineEdit,Button,ScrollView} from "std-widgets.slint";
+export struct HistoryRow{id:string,command:string,date:string,token:string}
+export component HistoryPanel inherits Rectangle{
+ in property<[HistoryRow]> rows;in property<int> active;in property<bool> english;in property<bool> busy;in property<bool> loading;in property<bool> more;
+ in property<color> surface;in property<color> text-color;in property<color> accent;
+ in-out property<string> query;in property<string> error;callback query-change(string);callback choose(string,string);callback older();callback cancel();callback move(int);
+ public function focus-search(){search.focus();}public function focus-list(){keys.focus();}
+ public function reveal-active(){if root.active>=0{scroll.content-y=clamp(scroll.content-y, -max(0px,root.active*44px+44px-scroll.height), -min(root.active*44px,max(0px,root.rows.length*44px-scroll.height)));}}
+ background:root.surface;border-width:1px;border-color:root.accent.with-alpha(0.4);border-radius:6px;
+ keys:=FocusScope{key-pressed(e)=>{if e.text==Key.Escape{root.cancel();return accept;}if e.text==Key.UpArrow||e.text==Key.DownArrow{root.move(e.text==Key.UpArrow ? -1:1);return accept;}if e.text==Key.Home||e.text==Key.End{root.move(e.text==Key.Home ? -2:2);return accept;}if e.text==Key.Return&&root.active>=0&&root.active<root.rows.length{let item=root.rows[root.active];root.choose(item.id,item.token);return accept;}return reject;}
+ VerticalBox{padding:8px;spacing:6px;
+  HorizontalBox{Text{text:root.english ? "Command history" : "历史命令";font-weight:600;color:root.text-color;}Button{text:"×";width:28px;enabled:!root.busy;clicked=>{root.cancel();}}}
+  search:=LineEdit{text<=>root.query;placeholder-text:root.english ? "Search commands" : "搜索命令";enabled:!root.busy;edited=>{root.query-change(self.text);}accepted=>{if root.active>=0&&root.active<root.rows.length{let item=root.rows[root.active];root.choose(item.id,item.token);}}}
+  if root.more: HorizontalBox{Button{text:root.english ? "Load older" : "加载更早记录";enabled:!root.loading&&!root.busy;clicked=>{root.older();}}Rectangle{horizontal-stretch:1;}}
+  scroll:=ScrollView{content-height:root.rows.length*44px;for item[index] in root.rows:Rectangle{y:index*44px;height:44px;width:scroll.visible-width;background:index==root.active||touch.has-hover ? root.accent.with-alpha(0.16) : transparent;
+   VerticalBox{padding-left:6px;padding-right:6px;spacing:0px;Text{text:item.command;color:root.text-color;overflow:elide;wrap:no-wrap;}Text{text:item.date;color:root.text-color.with-alpha(0.65);font-size:10px;overflow:elide;}}
+   touch:=TouchArea{enabled:!root.busy;clicked=>{root.choose(item.id,item.token);}}
+  }}
+  if root.loading||root.busy||root.rows.length==0: Text{text:root.busy ? (root.english ? "Applying…" : "正在填入…") : root.loading ? (root.english ? "Loading…" : "正在加载…") : (root.english ? "No commands" : "暂无命令");color:root.text-color;}
+  if root.error!="": Text{text:root.error;color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english ? "Select to fill; press Enter in the terminal to run." : "选择后填入，需在终端按回车执行。";color:root.text-color.with-alpha(0.7);font-size:11px;wrap:word-wrap;}
+ }}
+}

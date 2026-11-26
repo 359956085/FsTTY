@@ -1,0 +1,24 @@
+import {VerticalBox,HorizontalBox,Button,LineEdit} from "std-widgets.slint";
+export component GroupDialog inherits Rectangle {
+    in property<bool> english;in property<bool> busy;in property<bool> deleting;in property<string> original;in-out property<string> name;in property<int> count;in property<string> error;
+    in property<color> surface;in property<color> text-color;in property<color> accent;
+    callback submit();callback cancel();
+    public function focus-default(){if root.deleting{cancel-button.focus();}else{name-input.focus();}}
+    out property<int> focused:name-input.has-focus ? 0 : cancel-button.has-focus ? 1 : confirm-button.has-focus ? 2 : -1;
+    public function next(back:bool){if root.deleting{if cancel-button.has-focus{confirm-button.focus();}else{cancel-button.focus();}}else if back{if name-input.has-focus{confirm-button.focus();}else if confirm-button.has-focus{cancel-button.focus();}else{name-input.focus();}}else{if name-input.has-focus{cancel-button.focus();}else if cancel-button.has-focus{confirm-button.focus();}else{name-input.focus();}}}
+    background:root.surface;border-color:root.accent.with-alpha(0.4);border-width:1px;border-radius:8px;
+    FocusScope{key-pressed(e)=>{if e.text==Key.Tab{if !root.busy{root.next(e.modifiers.shift);}return accept;}return reject;}
+        VerticalBox{padding:20px;spacing:14px;
+            Text{text:root.deleting ? (root.english ? "Delete group" : "删除分组") : (root.english ? "Rename group" : "重命名分组");font-weight:700;font-size:18px;color:root.text-color;}
+            Text{text:root.deleting ? (root.english ? "Delete “" + root.original + "” and all " + root.count + " terminals? Their tabs will close." : "删除“" + root.original + "”及其中全部 " + root.count + " 个终端？对应标签也将关闭。") : root.original;color:root.text-color;wrap:word-wrap;}
+            name-input:=LineEdit{visible:!root.deleting;text<=>root.name;enabled:!root.busy;}
+            if root.error!="":Text{text:root.error;color:root.text-color;wrap:word-wrap;}
+            if root.busy:Text{text:root.english ? "Please finish security confirmation or wait for the operation." : "请完成安全确认或等待操作结束。";color:root.text-color;wrap:word-wrap;}
+            Rectangle{vertical-stretch:1;}
+            HorizontalBox{padding:0px;spacing:10px;Rectangle{horizontal-stretch:1;}
+                cancel-button:=Button{text:root.english ? "Cancel" : "取消";enabled:!root.busy;clicked=>{root.cancel();}}
+                confirm-button:=Button{text:root.deleting ? (root.english ? "Delete group" : "删除分组") : (root.english ? "Save" : "保存");enabled:!root.busy;clicked=>{root.submit();}}
+            }
+        }
+    }
+}

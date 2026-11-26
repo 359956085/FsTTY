@@ -104,25 +104,7 @@ pub async fn rename_session_group(
     group_name: String,
     new_name: String,
 ) -> Result<(), AppError> {
-    state
-        .session_service
-        .lock()
-        .await
-        .rename_workspace_group(&group_name, &new_name)?;
-    let policy_result = state
-        .mcp_command_policy_service
-        .lock()
-        .map_err(|_| AppError::Internal("MCP 策略服务锁定失败".to_owned()))?
-        .rename_group(&group_name, &new_name);
-    if let Err(error) = policy_result {
-        let _ = state
-            .session_service
-            .lock()
-            .await
-            .rename_workspace_group(&new_name, &group_name);
-        return Err(error);
-    }
-    Ok(())
+    crate::services::group_actions::rename(&state, &group_name, &new_name).await
 }
 
 #[tauri::command]
@@ -130,46 +112,9 @@ pub async fn delete_session_group(
     state: State<'_, AppState>,
     group_name: String,
 ) -> Result<Vec<String>, AppError> {
-    let session_ids = {
-        state
-            .session_service
-            .lock()
-            .await
-            .workspace_ids_in_group(&group_name)?
-    };
-    let previous_permissions = state
-        .mcp_command_policy_service
-        .lock()
-        .map_err(|_| AppError::Internal("MCP 策略服务锁定失败".to_owned()))?
-        .list_permissions()?;
-    state
-        .mcp_command_policy_service
-        .lock()
-        .map_err(|_| AppError::Internal("MCP 策略服务锁定失败".to_owned()))?
-        .delete_group(&group_name)?;
-    state
-        .connection_manager
-        .disconnect_sessions(&session_ids.iter().map(String::as_str).collect::<Vec<_>>())
-        .await;
-    let result = state
-        .session_service
-        .lock()
+    crate::services::group_actions::delete(&state, &group_name)
         .await
-        .delete_workspace_group(&group_name, &state.credential_service)
-        .await;
-    if result.is_ok() {
-        for id in &session_ids {
-            state.local_terminal_service.stop_session(id);
-        }
-    }
-    if result.is_err() {
-        let _ = state
-            .mcp_command_policy_service
-            .lock()
-            .map_err(|_| AppError::Internal("MCP 策略服务锁定失败".to_owned()))?
-            .replace_all(previous_permissions);
-    }
-    result
+        .map(|deleted| deleted.ids)
 }
 
 #[tauri::command]
@@ -393,7 +338,7 @@ pub async fn upload_file(
             &local_path,
             &remote_directory,
             overwrite,
-            on_progress,
+            on_progress.into(),
         )
         .await
 }
@@ -417,7 +362,7 @@ pub async fn download_file(
             &remote_path,
             &local_path,
             overwrite,
-            on_progress,
+            on_progress.into(),
         )
         .await
 }

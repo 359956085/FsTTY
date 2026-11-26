@@ -1,7 +1,7 @@
 pub(super) const MAX_COMMAND_SEGMENTS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum UnsupportedShellSyntaxKind {
+pub enum UnsupportedShellSyntaxKind {
     CommandSubstitution,
     ProcessSubstitution,
     ArithmeticExpansion,
@@ -15,7 +15,7 @@ pub(crate) enum UnsupportedShellSyntaxKind {
 }
 
 impl UnsupportedShellSyntaxKind {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::CommandSubstitution => "commandSubstitution",
             Self::ProcessSubstitution => "processSubstitution",
@@ -46,7 +46,7 @@ enum OperatorKind {
     Newline,
 }
 
-pub(crate) fn split_simple_command_chain(
+pub fn split_simple_command_chain(
     command: &str,
 ) -> Result<Vec<String>, UnsupportedShellSyntaxKind> {
     let bytes = command.as_bytes();

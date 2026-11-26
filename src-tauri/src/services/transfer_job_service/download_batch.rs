@@ -297,10 +297,10 @@ async fn resolve_batch_conflict(
 fn batch_reporter(
     job: Arc<TransferJob>,
     transfer_id: String,
-) -> (TransferReporter, tauri::async_runtime::JoinHandle<()>) {
+) -> (TransferReporter, tokio::task::JoinHandle<()>) {
     let cancellation = job.cancellation.clone();
     let (sender, mut receiver) = watch::channel(None);
-    let task = tauri::async_runtime::spawn(async move {
+    let task = tokio::spawn(async move {
         while receiver.changed().await.is_ok() {
             let event = receiver.borrow_and_update().clone();
             if let Some(event) = event {
@@ -646,11 +646,7 @@ mod tests {
             .insert(job.snapshot().await.job_id.clone(), job.clone());
         let (events, mut updates) = mpsc::unbounded_channel();
         job.attach(Channel::new(move |body| {
-            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
-                events
-                    .send(serde_json::from_str::<serde_json::Value>(&json).unwrap())
-                    .unwrap();
-            }
+            events.send(serde_json::to_value(body).unwrap()).unwrap();
             Ok(())
         }))
         .await

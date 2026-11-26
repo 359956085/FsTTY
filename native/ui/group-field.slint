@@ -1,0 +1,32 @@
+import {HorizontalBox,VerticalBox,LineEdit,Button,ScrollView} from "std-widgets.slint";
+export component GroupField inherits Rectangle {
+    in property<[string]> choices;in property<bool> english;in property<bool> busy;in property<color> surface;in property<color> text-color;in property<color> accent;
+    in-out property<string> text;in-out property<int> active;
+    out property<bool> input-focused:input.has-focus;out property<bool> toggle-focused:toggle.has-focus;out property<bool> has-focus:input.has-focus||toggle.has-focus||popup.is-open;out property<bool> open:popup.is-open;
+    property<length> scroll-offset:0px;out property<length> scroll-position:root.scroll-offset;
+    function reveal-active(){let top=root.active*32px;let viewport=min(252px,root.choices.length*32px+8px) - 8px;if top < -root.scroll-offset{root.scroll-offset=-top;}else if top+32px > -root.scroll-offset+viewport{root.scroll-offset=-(top+32px - viewport);}}
+    changed active=>{if popup.is-open{root.reveal-active();}}
+    callback opened();
+    forward-focus:input;public function focus-toggle(){toggle.focus();}
+    public function close(){popup.close();}
+    public function show(){if !root.busy{if !popup.is-open{popup.show();}root.opened();root.reveal-active();input.focus();}}
+    public function choose(index:int){if !root.busy && index>=0 && index<root.choices.length{root.text=root.choices[index];popup.close();input.focus();}}
+    public function key(step:int){if root.busy{return;}if !popup.is-open{root.show();return;}if step==0{root.choose(root.active);}else{root.active=mod(root.active+step+root.choices.length,root.choices.length);}}
+    vertical-stretch:0;min-height:32px;
+    FocusScope{key-pressed(e)=>{if e.text==Key.Tab{popup.close();return reject;}if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}if e.text==Key.UpArrow{root.key(-1);return accept;}if e.text==Key.DownArrow{root.key(1);return accept;}if e.text==Key.Return && popup.is-open{root.key(0);return accept;}if e.text==Key.Escape && popup.is-open{popup.close();return accept;}return reject;}
+        HorizontalBox{padding:0px;spacing:4px;
+            input:=LineEdit{text<=>root.text;placeholder-text:root.english ? "Ungrouped" : "未分组";enabled:!root.busy;edited=>{root.show();}}
+            toggle:=Button{width:32px;text:popup.is-open ? "⌃" : "⌄";accessible-label:root.english ? "Select group" : "选择分组";enabled:!root.busy;clicked=>{if popup.is-open{popup.close();}else{root.show();}}}
+        }
+    }
+    popup:=PopupWindow{x:0px;y:root.height;width:root.width;height:min(252px,root.choices.length*32px+8px);close-policy:close-on-click-outside;
+        Rectangle{background:root.surface;border-color:root.accent.with-alpha(0.4);border-width:1px;border-radius:4px;
+            ScrollView{content-y<=>root.scroll-offset;VerticalBox{padding:4px;spacing:0px;
+                for choice[index] in root.choices:Rectangle{height:32px;vertical-stretch:0;background:index==root.active ? root.accent.with-alpha(0.18) : touch.has-hover ? root.accent.with-alpha(0.08) : transparent;
+                    Text{x:8px;width:parent.width - 16px;height:parent.height;text:choice=="" ? (root.english ? "Ungrouped" : "未分组") : choice;color:root.text-color;vertical-alignment:center;overflow:elide;}
+                    touch:=TouchArea{clicked=>{root.choose(index);}}
+                }
+            }}
+        }
+    }
+}
