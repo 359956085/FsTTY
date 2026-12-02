@@ -112,12 +112,24 @@ impl Probe {
             "pool accounting mismatch",
         )?;
         check(screen.history_lines() <= 10_000, "history row cap exceeded")?;
+        let cache = view.render_cache_stats();
+        if phase.starts_with("detached") {
+            check(
+                cache == slint_term::CacheStats::default(),
+                "detached view retained derived glyph caches",
+            )?;
+        } else {
+            check(
+                cache.shaped_entries > 0 && cache.raster_payload_bytes > 0,
+                "attached glyph caches were not measured",
+            )?;
+        }
         let output = self
             .terminal
             .output_stats()
             .ok_or_else(|| io::Error::other("missing output counters"))?;
         self.state.borrow_mut().records.push(format!(
-            "{phase}\t{}\t{}\t{}\t{}\t{}\t{pixels}\t{}\t{}\t{}",
+            "{phase}\t{}\t{}\t{}\t{}\t{}\t{pixels}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             screen.history_lines(),
             screen.history_bytes(),
             self.pool.reserved_bytes(),
@@ -125,7 +137,13 @@ impl Probe {
             model.row_count(),
             output.queued_bytes,
             output.peak_queued_bytes,
-            output.accepted_bytes
+            output.accepted_bytes,
+            cache.shaped_entries,
+            cache.shaped_payload_bytes,
+            cache.raster_entries,
+            cache.raster_payload_bytes,
+            cache.outline_entries,
+            cache.outline_payload_bytes
         ));
         Ok(())
     }
@@ -350,7 +368,7 @@ pub fn run(
     executor.block_on(choices.sessions.shutdown())?;
     executor.block_on(choices.prefs.shutdown())?;
     let cleanup = executor.block_on(app.shutdown());
-    let mut record=String::from("phase\thistory_rows\thistory_payload_bytes\tpool_reserved_bytes\tscroll_offset\trow_images\trow_image_rgba_bytes\toutput_queued_bytes\toutput_peak_queued_bytes\toutput_accepted_bytes\n");
+    let mut record=String::from("phase\thistory_rows\thistory_payload_bytes\tpool_reserved_bytes\tscroll_offset\trow_images\trow_image_rgba_bytes\toutput_queued_bytes\toutput_peak_queued_bytes\toutput_accepted_bytes\tshape_entries\tshape_payload_bytes\traster_entries\traster_payload_bytes\toutline_entries\toutline_payload_bytes\n");
     record.push_str(&state.borrow().records.join("\n"));
     record.push('\n');
     std::fs::write(data.join("history-budget.tsv"), record)?;

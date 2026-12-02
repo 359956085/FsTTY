@@ -30,11 +30,32 @@ describe.skipIf(process.platform !== 'win32')('local global history native obser
       const source = readFileSync('src-tauri/src/services/local_terminal_service/highlight/clink.lua', 'utf8')
         .replaceAll('__COMMAND_TOKEN__', token).replaceAll('__HISTORY_TOKEN__', '').replaceAll('__TOKEN__', '');
       for (const occupied of [false, true, 'keymap']) {
-        const fixture = `
+        for (const control of [false, true, 'keymap']) {
+          for (const prefix of [false, true, 'keymap']) {
+            const fixture = `
 local callbacks = {}
+local active_other = false
 local binding = ${occupied === 'keymap' ? "'incomplete'" : occupied ? "'user-custom-action'" : 'nil'}
+local control = ${control === 'keymap' ? "'incomplete'" : control ? "'user-control-action'" : 'nil'}
+local prefix = ${prefix === 'keymap' ? "'incomplete'" : prefix ? "'user-prefix-action'" : 'nil'}
+local function result(value) if value=='incomplete' then return nil, 'keymap' end; return value end
 settings = { get=function(key) return key == 'history.ignore_space' end, set=function() end }
-rl = { getbinding=function() if binding=='incomplete' then return nil, 'keymap' end; return binding end, setbinding=function(_, value) assert(not binding); binding=value end }
+rl = {
+ getbinding=function(key, map)
+  if not map and active_other then return 'vi-user-action', 'function' end
+  if key:find('C%-x') then
+   if key:find('C%-y') then return result(control) end
+   return result(prefix)
+  end
+  return result(binding)
+ end,
+ setbinding=function(key,value)
+  if key:find('C%-x') then
+   assert(not control and (not prefix or prefix=='incomplete'))
+   control=value; prefix='incomplete'
+  else assert(not binding); binding=value end
+ end
+}
 clink = {
   onhistory=function(fn) callbacks.history=fn end,
   onbeginedit=function(fn) callbacks.begin=fn end,
@@ -43,6 +64,7 @@ clink = {
   classifier=function() return {} end,
 }
 ` + source + `
+callbacks.begin()
 callbacks.begin()
 callbacks.prompt:filter('')
 assert(callbacks.history('echo accepted-中文') == nil)
@@ -60,14 +82,21 @@ function buffer:remove(start, finish) assert(start==1 and finish==#self.value+1)
 function buffer:setcursor(value) self.cursor=value end
 __fstty_clear_input(buffer)
 assert(buffer.value=='' and buffer.cursor==1)
+local saved_control, saved_prefix = control, prefix
+control='user-control-action'; callbacks.prompt:filter('')
+control=saved_control; prefix='user-prefix-action'; callbacks.prompt:filter('')
+prefix=saved_prefix; active_other=true; callbacks.prompt:filter('')
 callbacks.finish()
 `;
-        const script = join(root, 'fixture.lua'); writeFileSync(script, fixture);
-        const result = spawnSync(resolve('src-tauri/vendor/clink-1.9.34/bin/clink_x64.exe'), ['lua', '-E', script], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
-        expect(result.error).toBeUndefined();
-        expect(result.status, result.stdout + result.stderr).toBe(0);
-        expect(commands(result.stdout)).toEqual([{ sequence: 1, text: 'echo accepted-中文' }, { sequence: 2, text: 'echo accepted-中文' }]);
-        expect(result.stdout).toContain(`:input:${occupied ? 'copy' : 'clear'}\x07`);
+            const script = join(root, 'fixture.lua'); writeFileSync(script, fixture);
+            const result = spawnSync(resolve('src-tauri/vendor/clink-1.9.34/bin/clink_x64.exe'), ['lua', '-E', script], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+            expect(result.error).toBeUndefined();
+            expect(result.status, result.stdout + result.stderr).toBe(0);
+            expect(commands(result.stdout)).toEqual([{ sequence: 1, text: 'echo accepted-中文' }, { sequence: 2, text: 'echo accepted-中文' }]);
+            expect(result.stdout).toContain(`:input:${occupied ? 'copy' : 'clear'}\x07`);
+            expect(result.stdout.split(':clear-control\x07').length - 1, JSON.stringify({ occupied, control, prefix })).toBe(!control && prefix !== true ? 1 : 0);
+          }
+        }
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 15_000);

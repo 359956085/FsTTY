@@ -87,7 +87,22 @@ fn directory(path: &Path, sddl: &str) -> Result<Handle, String> {
         lpSecurityDescriptor: expected.0,
         bInheritHandle: 0,
     };
-    let name = wide(path);
+    // Keep the shell-facing path unchanged. Only native Win32 directory calls
+    // need the extended-length spelling; Rust file operations already use it.
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    use std::path::{Component, Prefix};
+    let name: Vec<u16> = match absolute.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => r"\\?\".encode_utf16().chain(wide(&absolute)).collect(),
+            Prefix::UNC(_, _) => r"\\?\UNC\"
+                .encode_utf16()
+                .chain(wide(&absolute).into_iter().skip(2))
+                .collect(),
+            Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _) => wide(&absolute),
+            _ => return Err("unsupported history directory path".into()),
+        },
+        _ => return Err("history directory path must be absolute".into()),
+    };
     if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0
         && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
     {
@@ -386,6 +401,45 @@ mod tests {
             assert!(Profile::prepare(&id, LocalShell::Cmd, elevated).is_err())
         });
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn long_unicode_profiles_preserve_history_and_reject_hard_links() {
+        use std::os::windows::ffi::OsStrExt;
+        let base =
+            std::env::temp_dir().join(format!("fstty-history-long-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let root = base
+            .join(format!("中文 {}", "x".repeat(70)))
+            .join("y".repeat(70));
+        fs::create_dir_all(&root).unwrap();
+        let elevated = fstty_broker::windows::current_identity().unwrap().elevated;
+        let id = uuid::Uuid::new_v4().to_string();
+        with_fixture_root(&root, || {
+            let mut first = Profile::prepare(&id, LocalShell::Cmd, elevated).unwrap();
+            assert!(first.path.as_os_str().encode_wide().count() > 300);
+            first
+                .install("clink_settings", b"fixed long-path settings")
+                .unwrap();
+            let file = first.data_file("clink_history").unwrap();
+            fs::write(&file, "echo 中文历史\n").unwrap();
+            let mut second = Profile::prepare(&id, LocalShell::Cmd, elevated).unwrap();
+            second
+                .install("clink_settings", b"fixed long-path settings")
+                .unwrap();
+            assert_eq!(first.path, second.path);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "echo 中文历史\n");
+            let link = root.join("outside-link");
+            fs::hard_link(&file, &link).unwrap();
+            drop(first);
+            drop(second);
+            assert!(Profile::prepare(&id, LocalShell::Cmd, elevated).is_err());
+            assert_eq!(fs::read_to_string(link).unwrap(), "echo 中文历史\n");
+        });
+        let cleanup = fs::canonicalize(base).unwrap();
+        let temporary = fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert_eq!(cleanup.parent(), Some(temporary.as_path()));
+        fs::remove_dir_all(cleanup).unwrap();
     }
 
     #[test]

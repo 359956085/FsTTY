@@ -5883,8 +5883,9 @@ dependencies = [
 
 [[package]]
 name = "slint-term"
-version = "0.1.0-alpha.1"
-source = "git+https://github.com/359956085/slint_term?rev=2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2#2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2"
+version = "0.1.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee01ac76f49d9cde2873a71e9f7832c0d0ee0faec417871e01dca9cd68351991"
 dependencies = [
  "arboard",
  "cosmic-text",
@@ -5894,8 +5895,9 @@ dependencies = [
 
 [[package]]
 name = "slint-term-core"
-version = "0.1.0-alpha.1"
-source = "git+https://github.com/359956085/slint_term?rev=2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2#2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2"
+version = "0.1.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb35aee618b74b524cb282109be01465e218f2553a9e12631a170256555070a2"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -5905,8 +5907,9 @@ dependencies = [
 
 [[package]]
 name = "slint-term-transport"
-version = "0.1.0-alpha.1"
-source = "git+https://github.com/359956085/slint_term?rev=2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2#2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2"
+version = "0.1.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8395b27c287c741e114b28ee783966ae7d373beb23afb0264fe86b5a4af98b32"
 dependencies = [
  "async-trait",
  "slint-term-core",

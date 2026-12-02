@@ -1,3 +1,4 @@
+import {Icons, IconButton} from "icons.slint";
 import {VerticalBox,HorizontalBox,LineEdit,Button,ScrollView} from "std-widgets.slint";
 export struct HistoryRow{id:string,command:string,date:string,token:string}
 export component HistoryPanel inherits Rectangle{
@@ -9,7 +10,7 @@ export component HistoryPanel inherits Rectangle{
  background:root.surface;border-width:1px;border-color:root.accent.with-alpha(0.4);border-radius:6px;
  keys:=FocusScope{key-pressed(e)=>{if e.text==Key.Escape{root.cancel();return accept;}if e.text==Key.UpArrow||e.text==Key.DownArrow{root.move(e.text==Key.UpArrow ? -1:1);return accept;}if e.text==Key.Home||e.text==Key.End{root.move(e.text==Key.Home ? -2:2);return accept;}if e.text==Key.Return&&root.active>=0&&root.active<root.rows.length{let item=root.rows[root.active];root.choose(item.id,item.token);return accept;}return reject;}
  VerticalBox{padding:8px;spacing:6px;
-  HorizontalBox{Text{text:root.english ? "Command history" : "历史命令";font-weight:600;color:root.text-color;}Button{text:"×";width:28px;enabled:!root.busy;clicked=>{root.cancel();}}}
+  HorizontalBox{Text{text:root.english ? "Command history" : "历史命令";font-weight:600;color:root.text-color;}IconButton{symbol:Icons.close;accessible-label:root.english ? "Close history" : "关闭历史";width:28px;enabled:!root.busy;clicked=>{root.cancel();}}}
   search:=LineEdit{text<=>root.query;placeholder-text:root.english ? "Search commands" : "搜索命令";enabled:!root.busy;edited=>{root.query-change(self.text);}accepted=>{if root.active>=0&&root.active<root.rows.length{let item=root.rows[root.active];root.choose(item.id,item.token);}}}
   if root.more: HorizontalBox{Button{text:root.english ? "Load older" : "加载更早记录";enabled:!root.loading&&!root.busy;clicked=>{root.older();}}Rectangle{horizontal-stretch:1;}}
   scroll:=ScrollView{content-height:root.rows.length*44px;for item[index] in root.rows:Rectangle{y:index*44px;height:44px;width:scroll.visible-width;background:index==root.active||touch.has-hover ? root.accent.with-alpha(0.16) : transparent;

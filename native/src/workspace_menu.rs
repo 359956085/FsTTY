@@ -114,11 +114,7 @@ impl Ui {
         this
     }
     fn blocked(ui: &NativeWindow) -> bool {
-        ui.get_history_open()
-            || ui.get_settings_open()
-            || ui.get_editor_open()
-            || ui.get_group_open()
-            || ui.get_context_open()
+        crate::input_state::blocked(ui, crate::input_state::Owner::WorkMenu)
     }
     fn resolve(&self, t: &Target) -> Option<Rc<RefCell<slint_term::TerminalBinding>>> {
         if !self
@@ -439,6 +435,11 @@ impl Ui {
         self.focus_survivor(ui);
     }
     pub fn action(&self, ui: &NativeWindow, action: i32, token: &str) {
+        // A modal can appear after the menu was rendered, before this callback arrives.
+        if Self::blocked(ui) {
+            self.cancel(ui, false);
+            return;
+        }
         let state = self.state.borrow();
         if !ui.get_work_menu_open() || state.token.to_string() != token {
             return;
@@ -544,6 +545,11 @@ impl Ui {
         repeat: bool,
         composing: bool,
     ) -> bool {
+        if Self::blocked(ui) {
+            self.state.borrow_mut().held_tab_key = None;
+            self.cancel(ui, false);
+            return false;
+        }
         {
             let mut state = self.state.borrow_mut();
             if repeat && state.held_tab_key.as_deref() == Some(code) {

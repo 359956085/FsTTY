@@ -1,5 +1,13 @@
 mod commands;
 mod discovery;
+#[cfg(all(windows, feature = "native-runtime-probe"))]
+mod runtime_probe;
+
+#[cfg(all(windows, feature = "native-runtime-probe"))]
+pub(crate) fn configure_git_runtime_probe(root: Option<&std::path::Path>) -> Result<(), String> {
+    runtime_probe::configure(root)
+}
+
 #[cfg(any(windows, test))]
 mod highlighting;
 #[cfg(windows)]
@@ -234,6 +242,7 @@ impl LocalTerminalService {
             .cloned()
             .ok_or_else(|| AppError::NotFound("本地终端已停止".into()))?;
         tokio::select! {
+            biased;
             _ = entry.cancel.cancelled() => Err(AppError::Connection("本地终端已停止".into())),
             result = entry.input.send(message) => result.map_err(|_| AppError::Connection("本地终端已停止".into())),
         }
@@ -496,8 +505,11 @@ impl LocalTerminalService {
                 result = read => match result { Ok(code) => TerminalBridgeEnd::Disconnected { exit_code: code, message: "本地终端已退出".into() }, Err(message) => TerminalBridgeEnd::Error(message) },
                 _ = write => TerminalBridgeEnd::Error("本地终端输入通道已关闭".into()),
             };
-            // The host owns a job with KILL_ON_JOB_CLOSE, so its entire process
-            // tree is reclaimed even when the host or GUI terminates abruptly.
+            // Close the transport rather than append Stop after a cancelled,
+            // possibly partial frame. EOF lets the host drain ConPTY and drop
+            // its resource leases. A bounded process wait retains the job-kill
+            // fallback for blocked input, output, or a stalled host.
+            drop((reader, writer));
             let stopped = tokio::task::spawn_blocking(move || child.stop_and_wait()).await;
             let result = match stopped {
                 Ok(result) => result,
@@ -565,6 +577,64 @@ mod tests {
             committed: true,
         });
         assert!(!cancelled.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn stopped_host_rejects_ready_input_and_wakes_a_blocked_sender() {
+        let service = LocalTerminalService::default();
+        let (input, mut messages) = mpsc::channel(1);
+        let (_done, done) = watch::channel(None);
+        let (events, _output) = fstty_core::terminal_channel();
+        service.registry.lock().unwrap().entries.insert(
+            "connection".into(),
+            Entry {
+                connection: SshConnection {
+                    connection_id: "connection".into(),
+                    session_id: "session".into(),
+                    home_path: "".into(),
+                    sftp_available: false,
+                    shell_name: None,
+                    local: None,
+                },
+                request_id: "attempt".into(),
+                runtime_id: "tab".into(),
+                cancel: CancellationToken::new(),
+                done,
+                input,
+                bridge: LightweightTerminalBridge::new("connection".into(), events),
+            },
+        );
+        let accepted = vec![0, 255, 27];
+        service
+            .write_bytes("connection", accepted.clone())
+            .await
+            .unwrap();
+        let waiting = service.write_bytes("connection", vec![1]);
+        tokio::pin!(waiting);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        service.stop("connection");
+        assert!(waiting.await.is_err());
+        assert!(matches!(messages.recv().await, Some(Request::Input {data}) if data == accepted));
+        // Both select branches are ready. Cancellation must always win.
+        for index in 0..128 {
+            let result = if index % 2 == 0 {
+                service.write_bytes("connection", vec![2]).await
+            } else {
+                service.resize("connection", 80, 24).await
+            };
+            assert!(
+                result.is_err(),
+                "a stopped connection accepted input {index}"
+            );
+            assert!(matches!(
+                messages.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
     }
 
     #[test]

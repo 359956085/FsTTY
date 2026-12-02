@@ -1,6 +1,10 @@
+import {TerminalKind} from "workspace-tab.slint";
+import {SessionTypeIcon} from "session-type-icon.slint";
+import {Icons, IconButton} from "icons.slint";
 import {VerticalBox,HorizontalBox,ScrollView,Button,LineEdit,ComboBox} from "std-widgets.slint";
-export struct SessionRow {key:string,name:string,description:string,header:bool,collapsed:bool,favorite:bool,count:int}
+export struct SessionRow {key:string,name:string,description:string,header:bool,collapsed:bool,favorite:bool,count:int,kind:TerminalKind}
 component Entry inherits Rectangle {
+    in property<bool> english;
     in property<SessionRow> item;in property<bool> selected;in property<bool> locked;in property<color> text-color;in property<color> accent;in property<length> row-height;
     in property<bool> dragging;in property<int> drop:-1;
     property<bool> mouse-launch-allowed:true;
@@ -19,13 +23,14 @@ component Entry inherits Rectangle {
     background:root.dragging ? root.accent.with-alpha(0.25) : root.selected ? root.accent.with-alpha(0.15) : touch.has-hover ? root.accent.with-alpha(0.07) : transparent;
     border-radius:4px;border-width:root.drop==2 ? 2px : 0px;border-color:root.accent;
     HorizontalBox{padding:4px;spacing:4px;
-        if root.item.header:Text{text:root.item.collapsed ? "›" : "⌄";color:root.text-color;width:16px;vertical-alignment:center;}
+        if root.item.header:Rectangle{width:16px;Image{width:14px;height:14px;y:(parent.height - self.height)/2;source:root.item.collapsed ? Icons.chevron-right : Icons.chevron-down;colorize:root.text-color;accessible-role:none;}}
+        if !root.item.header:Rectangle{width:32px;SessionTypeIcon{y:(parent.height - self.height)/2;kind:root.item.kind;}}
         VerticalBox{padding:0px;spacing:2px;horizontal-stretch:1;
             Text{text:root.item.name;color:root.text-color;overflow:elide;vertical-alignment:center;font-weight:root.item.header ? 600 : 400;}
             if !root.item.header:Text{text:root.item.description;color:root.text-color.with-alpha(0.72);font-size:11px;overflow:elide;}
         }
         if root.item.header:Text{text:root.item.count;color:root.text-color;vertical-alignment:center;}
-        if !root.item.header:favorite:=Button{changed has-focus=>{root.button-focus(self.has-focus);}width:28px;text:root.item.favorite ? "★" : "☆";enabled:!root.locked;clicked=>{root.blur-terminal();root.toggle(false);}}
+        if !root.item.header:favorite:=IconButton{changed has-focus=>{root.button-focus(self.has-focus);}width:28px;symbol:root.item.favorite ? Icons.star-filled : Icons.star;accessible-label:root.english ? (root.item.favorite ? "Remove favorite" : "Add favorite") : (root.item.favorite ? "取消收藏" : "收藏");enabled:!root.locked;clicked=>{root.blur-terminal();root.toggle(false);}}
     }
     if root.drop==0||root.drop==1:Rectangle{x:0;y:root.drop==1 ? parent.height - 2px : 0px;height:2px;width:parent.width;background:root.accent;}
     touch:=TouchArea{
@@ -67,14 +72,14 @@ export component SessionList inherits Rectangle {
     VerticalBox{padding:0px;spacing:8px;
         HorizontalBox{padding:0px;spacing:4px;
             Text{text:root.english ? "Terminals" : "终端列表";font-weight:700;color:root.text-color;horizontal-stretch:1;}
-            new-button:=Button{text:"+";accessible-label:root.english ? "New terminal" : "新建终端";width:30px;enabled:!root.actions-locked;clicked=>{root.new-session();}}
-            refresh-button:=Button{text:"↻";accessible-label:root.english ? "Refresh" : "刷新";width:30px;enabled:!root.busy;clicked=>{root.refresh();}}
+            new-button:=IconButton{symbol:Icons.plus;accessible-label:root.english ? "New terminal" : "新建终端";width:30px;enabled:!root.actions-locked;clicked=>{root.new-session();}}
+            refresh-button:=IconButton{symbol:Icons.refresh;accessible-label:root.english ? "Refresh" : "刷新";width:30px;enabled:!root.busy;clicked=>{root.refresh();}}
         }
         query-input:=LineEdit{text<=>root.query;placeholder-text:root.english ? "Search terminals or hosts…" : "搜索终端或主机…";edited=>{root.blur-terminal();root.query-change(self.text);}}
         filter:=ComboBox{model:[root.english ? "All terminals" : "全部终端",root.english ? "Favorites" : "收藏"];current-index:root.favorites ? 1 : 0;selected(value)=>{root.blur-terminal();root.favorites=self.current-index==1;root.filter-change(root.favorites);}}
         scroll:=ScrollView{vertical-stretch:1;horizontal-stretch:1;
             content:=VerticalBox{padding:0px;spacing:root.row-gap;
-                for row in root.rows:entry:=Entry{item:row;row-height:row.header ? root.header-height : root.entry-height;selected:root.selected==row.key;locked:root.locked;text-color:root.text-color;accent:root.accent;dragging:root.drag-source==row.key;drop:root.drop-key==row.key ? root.drop-edge : -1;
+                for row in root.rows:entry:=Entry{english:root.english;item:row;row-height:row.header ? root.header-height : root.entry-height;selected:root.selected==row.key;locked:root.locked;text-color:root.text-color;accent:root.accent;dragging:root.drag-source==row.key;drop:root.drop-key==row.key ? root.drop-edge : -1;
                     select=>{root.selected=row.key;self.grab-focus();}
                     focus-change(focused)=>{root.keyboard-focused=focused;if focused{root.selected=row.key;root.blur-terminal();}}
                     button-focus(focused)=>{root.button-focused=focused;if focused{root.selected=row.key;root.blur-terminal();}}

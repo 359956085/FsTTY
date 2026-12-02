@@ -67,6 +67,7 @@ enum Command {
     Reattach,
     Clipboard(String, bool, bool),
     ProtocolContract,
+    ModalContract,
 }
 struct Snapshot {
     open: bool,
@@ -79,6 +80,7 @@ struct Snapshot {
     clipboard: String,
     status: String,
     english: bool,
+    contract_error: Option<String>,
 }
 impl Snapshot {
     fn enabled(&self, action: i32) -> bool {
@@ -86,6 +88,175 @@ impl Snapshot {
     }
 }
 impl Probe {
+    // Same UI turn: SDK emits a real context request, then a modal becomes active before dequeue.
+    fn modal_contract(
+        &self,
+        ui: &NativeWindow,
+        menu: &workspace_menu::Ui,
+        tabs: &Rc<RefCell<Vec<TabView>>>,
+        queue: &workspace_menu::Queue,
+    ) -> io::Result<()> {
+        let check = |ok: bool, message: String| {
+            if ok {
+                Ok(())
+            } else {
+                Err(io::Error::other(message))
+            }
+        };
+        let active = ui.get_active_tab();
+        let terminal = tabs.borrow()[active as usize].terminal.clone();
+        let screen = terminal
+            .screen()
+            .ok_or_else(|| io::Error::other("modal fixture has no screen"))?;
+        let binding = tabs.borrow()[active as usize]
+            .binding
+            .clone()
+            .ok_or_else(|| io::Error::other("modal fixture has no view"))?;
+        let generation = terminal.generation();
+        binding.borrow_mut().set_clipboard(self.clipboard.clone());
+        let pointer = || {
+            ui.invoke_focus_terminal();
+            binding.borrow_mut().window_focus(true);
+            for kind in [
+                slint::language::PointerEventKind::Down,
+                slint::language::PointerEventKind::Up,
+            ] {
+                let mut event = slint::language::PointerEvent::default();
+                event.button = slint::language::PointerEventButton::Right;
+                event.kind = kind;
+                ui.invoke_pointer(active, 30., 30., event);
+            }
+        };
+        for path in ["queued", "action", "dismiss", "key"] {
+            for (kind, name) in [
+                (6, "shell-confirm"),
+                (5, "light-transition"),
+                (7, "history-confirm"),
+                (0, "settings"),
+                (1, "editor"),
+                (2, "group"),
+                (3, "session-menu"),
+                (4, "history"),
+            ] {
+                let set = |value| match kind {
+                    0 => ui.set_settings_open(value),
+                    1 => ui.set_editor_open(value),
+                    2 => ui.set_group_open(value),
+                    3 => ui.set_context_open(value),
+                    4 => ui.set_history_open(value),
+                    5 => ui.set_light_blocking(value),
+                    6 => ui.set_shell_confirm_open(value),
+                    _ => ui.set_manage_confirm(if value { 4 } else { -1 }),
+                };
+                let focus = || {
+                    if kind == 6 {
+                        ui.invoke_focus_shell_confirmation();
+                        ui.invoke_shell_confirm_next(false);
+                    } else if kind == 7 {
+                        ui.invoke_focus_manage_confirm();
+                        ui.invoke_manage_confirm_next(false);
+                    }
+                };
+                let focused = || match kind {
+                    6 => ui.get_shell_confirm_focused() == 1,
+                    7 => ui.get_manage_confirm_focused() == 1,
+                    _ => true,
+                };
+                let prior_issue = terminal.snapshot().issue;
+                let result = (|| -> io::Result<()> {
+                    pointer();
+                    check(
+                        queue.borrow().is_some(),
+                        format!("{path}/{name}: SDK context request was not queued"),
+                    )?;
+                    *self.clipboard.value.borrow_mut() = "FSTTY_MODAL_SENTINEL".into();
+                    let mut token = slint::SharedString::default();
+                    if path != "queued" {
+                        menu.sync(ui);
+                        check(
+                            ui.get_work_menu_open(),
+                            format!("{path}/{name}: baseline menu did not open"),
+                        )?;
+                        token = ui
+                            .get_work_menu_items()
+                            .row_data(0)
+                            .ok_or_else(|| io::Error::other("missing menu token"))?
+                            .token;
+                    }
+                    set(true);
+                    focus();
+                    check(
+                        focused(),
+                        format!("{path}/{name}: modal could not acquire focus"),
+                    )?;
+                    check(
+                        terminal.accepts_input() && ui.get_active_tab() == active,
+                        format!("{path}/{name}: invalid live terminal precondition"),
+                    )?;
+                    terminal.report_issue(Some("FSTTY_MODAL_ISSUE_SENTINEL".into()));
+                    match path {
+                        "queued" | "dismiss" => menu.sync(ui),
+                        "action" => ui.invoke_work_menu_action(13, token.clone()),
+                        _ => check(
+                            !menu.key(ui, "Enter", Default::default(), false, false),
+                            format!("{path}/{name}: menu consumed higher-priority input"),
+                        )?,
+                    }
+                    check(
+                        !ui.get_work_menu_open(),
+                        format!("{path}/{name}: menu remained open above modal"),
+                    )?;
+                    check(focused(), format!("{path}/{name}: menu stole modal focus"))?;
+                    check(
+                        self.clipboard.value.borrow().as_str() == "FSTTY_MODAL_SENTINEL",
+                        format!("{path}/{name}: stale copy action executed"),
+                    )?;
+                    check(
+                        queue.borrow().is_none(),
+                        format!("{path}/{name}: request not drained"),
+                    )?;
+                    check(
+                        terminal.snapshot().issue.as_deref() == Some("FSTTY_MODAL_ISSUE_SENTINEL"),
+                        format!("{path}/{name}: stale action cleared diagnostic"),
+                    )?;
+                    check(
+                        terminal.accepts_input() && ui.get_active_tab() == active,
+                        format!("{path}/{name}: terminal state changed"),
+                    )?;
+                    set(false);
+                    menu.sync(ui);
+                    if path == "action" {
+                        ui.invoke_work_menu_action(13, token);
+                    }
+                    check(
+                        !ui.get_work_menu_open()
+                            && self.clipboard.value.borrow().as_str() == "FSTTY_MODAL_SENTINEL",
+                        format!("{path}/{name}: modal dismissal revived a request/token"),
+                    )?;
+                    Ok(())
+                })();
+                if result.is_err() {
+                    crate::workspace_probe::capture(
+                        ui,
+                        &format!("menu-modal-{path}-{name}-failure"),
+                    );
+                }
+                menu.cancel(ui, false);
+                set(false);
+                queue.borrow_mut().take();
+                terminal.report_issue(prior_issue);
+                result?;
+                println!("menu modal: {path}/{name} passed");
+            }
+        }
+        check(
+            terminal.generation() == generation
+                && std::sync::Arc::ptr_eq(&screen, &terminal.screen().unwrap()),
+            "modal tests replaced the terminal".into(),
+        )?;
+        ui.invoke_focus_terminal();
+        Ok(())
+    }
     fn new() -> (Self, Driver) {
         let (tx, rx) = mpsc::sync_channel(1);
         (
@@ -105,11 +276,13 @@ impl Probe {
         ui: &NativeWindow,
         menu: &workspace_menu::Ui,
         tabs: &Rc<RefCell<Vec<TabView>>>,
+        queue: &workspace_menu::Queue,
     ) {
         let Ok((command, reply)) = self.rx.lock().unwrap().try_recv() else {
             return;
         };
         menu.sync(ui);
+        let mut contract_error = None;
         match command {
             Command::Read => {}
             Command::TabMenu(id) => ui.invoke_tab_context(id.into(), 320., 40.),
@@ -179,6 +352,12 @@ impl Probe {
                 self.clipboard.fail_write.set(write);
             }
             Command::ProtocolContract => protocol_contract(),
+            Command::ModalContract => {
+                contract_error = self
+                    .modal_contract(ui, menu, tabs, queue)
+                    .err()
+                    .map(|e| e.to_string());
+            }
         }
         menu.sync(ui);
         let panes = ui
@@ -208,6 +387,7 @@ impl Probe {
             clipboard: self.clipboard.value.borrow().clone(),
             status: ui.get_status().to_string(),
             english: ui.get_settings_english(),
+            contract_error,
         });
     }
 }
@@ -331,6 +511,9 @@ async fn scenario(
     let first = visible(&driver, 3).await?;
     assert_eq!(first.english, english);
     assert_eq!(first.selected, c_id);
+    if let Some(error) = driver.send(Command::ModalContract).await?.contract_error {
+        return Err(io::Error::other(error));
+    }
     driver.send(Command::ProtocolContract).await?;
     assert_eq!(
         driver.send(Command::FocusTab(b_id.clone())).await?.focus,

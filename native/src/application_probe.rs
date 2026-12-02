@@ -54,6 +54,8 @@ pub struct Probe {
 #[derive(Clone)]
 struct Driver(mpsc::SyncSender<Message>);
 enum Command {
+    FirstVisit(String),
+    PointerContract,
     Read,
     Key(&'static str, Modifiers, bool, bool, bool),
     Focus,
@@ -78,6 +80,189 @@ struct Snapshot {
     editing: bool,
 }
 impl Probe {
+    fn pointer_contract(&self, ui: &NativeWindow, tabs: &Rc<RefCell<Vec<TabView>>>) {
+        use slint::language::{
+            PointerEvent, PointerEventButton as Button, PointerEventKind as Kind,
+        };
+        let click = |index, kind| {
+            let mut event = PointerEvent::default();
+            event.button = Button::Left;
+            event.kind = kind;
+            ui.invoke_pointer(index, 1., 1., event);
+        };
+        let restore = ui.get_active_tab();
+        let target = 1;
+        let terminal = tabs.borrow()[target].terminal.clone();
+        assert!(
+            tabs.borrow()[target].binding.is_none(),
+            "pointer target must be unvisited"
+        );
+        ui.invoke_select_tab(terminal.id().to_string().into());
+        terminal.screen().unwrap().lock().unwrap().select_all();
+        click(target as i32, Kind::Down);
+        assert!(
+            terminal
+                .screen()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .selection()
+                .is_none(),
+            "first pointer did not clear selection"
+        );
+        let binding = tabs.borrow()[target]
+            .binding
+            .clone()
+            .expect("first pointer did not create a view");
+        binding.borrow_mut().set_clipboard(self.clipboard.clone());
+        let (width, height) = binding.borrow().cell_size();
+        let screen = terminal.screen().unwrap();
+        let row = {
+            let s = screen.lock().unwrap();
+            (0..s.size().rows())
+                .find(|&y| {
+                    s.row(y as usize)
+                        .iter()
+                        .take(6)
+                        .any(|c| !c.text.trim().is_empty())
+                })
+                .expect("fixture has no visible text")
+        };
+        let y = height * (row as f32 + 0.25);
+        let pointer = |kind, x, y| {
+            let mut event = PointerEvent::default();
+            event.button = Button::Left;
+            event.kind = kind;
+            ui.invoke_pointer(target as i32, x, y, event);
+        };
+        pointer(Kind::Down, width * 0.25, y);
+        ui.invoke_motion(target as i32, width * 5.25, y);
+        pointer(Kind::Up, width * 5.25, y);
+        assert!(
+            screen
+                .lock()
+                .unwrap()
+                .selection()
+                .is_some_and(|s| !s.is_empty()),
+            "first pointer drag did not select text"
+        );
+        ui.invoke_scroll_to(target as i32, 1.);
+        assert!(
+            screen.lock().unwrap().offset() > 0,
+            "fixture needs scrollback"
+        );
+        // The old view is still attached until the next presentation tick. An
+        // event carrying its old index must not mutate it after the tab switch.
+        ui.invoke_select_tab(
+            tabs.borrow()[restore as usize]
+                .terminal
+                .id()
+                .to_string()
+                .into(),
+        );
+        let before = screen.lock().unwrap().selection();
+        click(target as i32, Kind::Down);
+        assert_eq!(
+            screen.lock().unwrap().selection(),
+            before,
+            "inactive pointer modified selection"
+        );
+        ui.invoke_motion(target as i32, width * 10., height * 0.25);
+        click(target as i32, Kind::Up);
+        assert_eq!(
+            screen.lock().unwrap().selection(),
+            before,
+            "inactive drag modified selection"
+        );
+        let offset = screen.lock().unwrap().offset();
+        ui.invoke_scroll_to(target as i32, 0.);
+        ui.invoke_wheel(target as i32, 1., 1., -60., Default::default());
+        assert_eq!(
+            screen.lock().unwrap().offset(),
+            offset,
+            "inactive scroll modified viewport"
+        );
+        ui.invoke_select_tab(terminal.id().to_string().into());
+        let state = || {
+            let s = screen.lock().unwrap();
+            (s.offset(), s.selection())
+        };
+        for blocked in 0..9 {
+            let set = |value| match blocked {
+                0 => ui.set_settings_open(value),
+                1 => ui.set_editor_open(value),
+                2 => ui.set_group_open(value),
+                3 => ui.set_context_open(value),
+                4 => ui.set_work_menu_open(value),
+                5 => ui.set_history_open(value),
+                6 => ui.set_light_blocking(value),
+                7 => ui.set_shell_confirm_open(value),
+                _ => ui.set_manage_confirm(if value { 4 } else { -1 }),
+            };
+            ui.invoke_scroll_to(target as i32, 1.);
+            {
+                let mut s = screen.lock().unwrap();
+                let row = (0..s.size().rows())
+                    .find(|&y| {
+                        s.row(y as usize)
+                            .iter()
+                            .take(6)
+                            .any(|c| !c.text.trim().is_empty())
+                    })
+                    .expect("scrollback fixture has no text");
+                s.select((0, row), (5, row));
+                assert!(s.selection().is_some_and(|s| !s.is_empty()));
+            }
+            let before = state();
+            let clipboard = self.clipboard.value.borrow().clone();
+            set(true);
+            click(target as i32, Kind::Down);
+            ui.invoke_motion(target as i32, width * 10., height * 0.25);
+            click(target as i32, Kind::Up);
+            ui.invoke_wheel(target as i32, 1., 1., -60., Default::default());
+            ui.invoke_scroll_to(target as i32, 0.);
+            set(false);
+            assert_eq!(
+                state(),
+                before,
+                "blocked surface input modified viewport/selection: {blocked}"
+            );
+            assert_eq!(
+                *self.clipboard.value.borrow(),
+                clipboard,
+                "blocked surface input copied text: {blocked}"
+            );
+        }
+        let before_invalid = state();
+        for index in [-1, 999] {
+            click(index, Kind::Down);
+            ui.invoke_motion(index, width * 10., height * 0.25);
+            click(index, Kind::Up);
+            ui.invoke_scroll_to(index, 0.);
+            ui.invoke_wheel(index, 1., 1., -60., Default::default());
+        }
+        assert_eq!(
+            state(),
+            before_invalid,
+            "invalid target changed active terminal"
+        );
+        ui.invoke_scroll_to(target as i32, 0.);
+        assert_eq!(
+            screen.lock().unwrap().offset(),
+            0,
+            "valid scroll did not reach bottom"
+        );
+        screen.lock().unwrap().clear_selection();
+        ui.invoke_select_tab(
+            tabs.borrow()[restore as usize]
+                .terminal
+                .id()
+                .to_string()
+                .into(),
+        );
+        eprintln!("pointer routing: first-visit drag, stale target and 9 blocked surfaces passed");
+    }
+
     pub fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
@@ -147,6 +332,47 @@ impl Probe {
                     }
                 }
             }
+            Command::FirstVisit(id) => {
+                let restore = tabs.borrow()[ui.get_active_tab() as usize].terminal.id();
+                let index = tabs
+                    .borrow()
+                    .iter()
+                    .position(|t| t.terminal.id().to_string() == id)
+                    .unwrap();
+                assert!(
+                    tabs.borrow()[index].binding.is_none(),
+                    "first-visit target must be unallocated"
+                );
+                ui.invoke_select_tab(id.into());
+                ui.invoke_focus_terminal();
+                // Same UI callback, before the periodic fit/refresh loop can create a view.
+                let _ = keyboard(ui, "F24", Modifiers::default(), false, false);
+                let binding = tabs.borrow()[index]
+                    .binding
+                    .clone()
+                    .expect("first input route did not create its view");
+                {
+                    let mut b = binding.borrow_mut();
+                    #[cfg(feature = "sdk-next")]
+                    b.window_focus(true);
+                    b.focus(true);
+                    b.key(
+                        slint_term::core::Key::Text("e".into()),
+                        slint_term::core::Modifiers::default(),
+                    );
+                    b.key(
+                        slint_term::core::Key::Text("cho FSTTY_FIRST_VIEW_KEY".into()),
+                        slint_term::core::Modifiers::default(),
+                    );
+                    b.key(
+                        slint_term::core::Key::Enter,
+                        slint_term::core::Modifiers::default(),
+                    );
+                }
+                ui.invoke_select_tab(restore.to_string().into());
+                eprintln!("first-visit key routed in the selection callback");
+            }
+            Command::PointerContract => self.pointer_contract(ui, tabs),
             Command::Settings(open) => ui.invoke_settings_toggle(open),
         }
         let current = tabs
@@ -203,6 +429,10 @@ async fn scenario(d: Driver, settings: Controller, terms: Vec<TerminalHandle>) -
     d.send(Command::Focus).await?;
     d.send(Command::Install).await?;
     assert_eq!(d.send(Command::Read).await?.active, 2);
+    d.send(Command::FirstVisit(terms[0].id().to_string()))
+        .await?;
+    wait_text(&terms[0], "FSTTY_FIRST_VIEW_KEY").await?;
+    d.send(Command::PointerContract).await?;
     for expected in [0, 1, 2] {
         let s = d.send(Command::Key("Tab", ctrl, true, false, true)).await?;
         assert!(s.consumed);
@@ -313,6 +543,9 @@ async fn scenario(d: Driver, settings: Controller, terms: Vec<TerminalHandle>) -
             .await?
             .consumed
     );
+    // Tabs first visited during shortcut navigation create bindings lazily.
+    // Reinstall the fixture provider before any clipboard action.
+    d.send(Command::Install).await?;
     d.send(Command::SelectAll).await?;
     assert!(
         !d.send(Command::Key("KeyC", ctrl, false, false, true))
@@ -406,6 +639,12 @@ pub fn run(
         let t = workspace.start(local(LocalShell::Cmd, false))?;
         executor.block_on(async {
             wait_running(&t).await?;
+            if terms.len() == 1 {
+                t.input(TerminalInput::Write(
+                    b"for /L %i in (1,1,120) do @echo FSTTY_POINTER_ROW_%i\r".to_vec(),
+                ))
+                .await?;
+            }
             t.input(TerminalInput::Write(
                 b"echo FSTTY_APPLICATION_READY\r".to_vec(),
             ))
@@ -447,7 +686,7 @@ pub fn run(
 async fn ui_delay() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
-fn capture(ui: &NativeWindow, dir: &std::path::Path) {
+pub(super) fn capture(ui: &NativeWindow, dir: &std::path::Path) {
     let image = ui.window().take_snapshot().unwrap();
     let w = image.width();
     let h = image.height();

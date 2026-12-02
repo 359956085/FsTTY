@@ -102,6 +102,26 @@ pub struct IntegrationTicket {
     epoch: u64,
     created: std::time::Instant,
 }
+// Input can end before transport cleanup. Keep it separate from a user close request
+// so the driver still receives the SDK's original exit code or error.
+#[derive(Clone)]
+struct InputGate(watch::Sender<bool>);
+impl Default for InputGate {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
+impl InputGate {
+    fn close(&self) {
+        self.0.send_replace(true);
+    }
+    fn is_closed(&self) -> bool {
+        *self.0.borrow()
+    }
+    fn subscribe(&self) -> watch::Receiver<bool> {
+        self.0.subscribe()
+    }
+}
 struct TerminalState {
     id: Uuid,
     source_key: String,
@@ -111,6 +131,7 @@ struct TerminalState {
     session: OnceLock<Session>,
     snapshot: watch::Sender<Snapshot>,
     stop: watch::Sender<bool>,
+    input_gate: InputGate,
     input: mpsc::Sender<QueuedInput>,
     view_events: broadcast::Sender<ViewEvent>,
     completion: watch::Sender<Option<Result<(), String>>>,
@@ -135,6 +156,13 @@ impl TerminalHandle {
     }
     pub fn is_local(&self) -> bool {
         matches!(&self.0.target, Open::Local(_) | Open::Quick(_))
+    }
+    /// Immutable launch snapshot; presentation never consults a later edited profile.
+    pub fn local_profile(&self) -> Option<(fstty_core::models::LocalShell, bool)> {
+        match &self.0.target {
+            Open::Ssh(_) => None,
+            Open::Local(s) | Open::Quick(s) => Some((s.shell, s.run_as_admin)),
+        }
     }
     pub fn id(&self) -> Uuid {
         self.0.id
@@ -215,6 +243,7 @@ impl TerminalHandle {
         self.0.view_events.subscribe()
     }
     pub fn request_close(&self) {
+        self.0.input_gate.close();
         self.0.stop.send_replace(true);
         self.0.snapshot.send_modify(|s| {
             if s.phase == Phase::Restored {
@@ -226,7 +255,9 @@ impl TerminalHandle {
         self.0.snapshot.send_modify(|s| s.issue = message);
     }
     pub fn accepts_input(&self) -> bool {
-        !*self.0.stop.borrow() && self.snapshot().phase == Phase::Running
+        !*self.0.stop.borrow()
+            && !self.0.input_gate.is_closed()
+            && self.snapshot().phase == Phase::Running
     }
     pub fn try_input(&self, input: TerminalInput) -> io::Result<()> {
         if matches!(input, TerminalInput::Write(_) | TerminalInput::History(_)) {
@@ -253,16 +284,18 @@ impl TerminalHandle {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let (sender, receiver) = oneshot::channel();
-        let mut stopped = self.0.stop.subscribe();
+        let mut stopped = self.0.input_gate.subscribe();
         tokio::select! {
             biased;
             _ = wait_for_stop(&mut stopped) => return Err(io::ErrorKind::BrokenPipe.into()),
             result = self.0.input.send(QueuedInput { input, reply: Some(sender) }) => result.map_err(|_| io::ErrorKind::BrokenPipe)?,
         }
-        receiver
-            .await
-            .map_err(|_| io::ErrorKind::BrokenPipe)?
-            .map_err(io::Error::other)
+        // Queued reply senders can outlive the close request while Host cleanup is pending.
+        tokio::select! {
+            biased;
+            _ = wait_for_stop(&mut stopped) => Err(io::ErrorKind::BrokenPipe.into()),
+            result = receiver => result.map_err(|_| io::ErrorKind::BrokenPipe)?.map_err(io::Error::other),
+        }
     }
     pub async fn closed(&self) -> io::Result<()> {
         let mut completion = self.0.completion.subscribe();
@@ -419,6 +452,7 @@ impl Workspace {
             session: OnceLock::new(),
             snapshot,
             stop: watch::channel(false).0,
+            input_gate: Default::default(),
             input,
             view_events: broadcast::channel(128).0,
             completion: watch::channel(if start { None } else { Some(Ok(())) }).0,
@@ -660,12 +694,14 @@ impl Drop for CompletionGuard {
     }
 }
 struct Connection {
+    input_gate: InputGate,
     host: Arc<dyn Host>,
     id: String,
     closing: fstty_core::CloseCoordinator,
 }
 impl Connection {
     async fn close(self: &Arc<Self>) -> io::Result<()> {
+        self.input_gate.close();
         let connection = self.clone();
         self.closing
             .close(async move { connection.host.close(&connection.id).await })
@@ -730,6 +766,7 @@ async fn drive(
     let (sender, mut bytes) = fstty_core::terminal_channel();
     let opened = host.open(target, handle.id(), sender).await?;
     let connection = Arc::new(Connection {
+        input_gate: handle.0.input_gate.clone(),
         host: host.clone(),
         id: opened.connection,
         closing: Default::default(),
@@ -780,26 +817,33 @@ async fn drive(
                     }
                 }
                 TerminalOutput::Exited(code) => {
+                    activity_handle.0.input_gate.close();
                     output.exit(code).await;
                     break;
                 }
                 TerminalOutput::Error(error) => {
+                    activity_handle.0.input_gate.close();
                     output.error(io::Error::other(error)).await;
                     break;
                 }
             }
         }
+        activity_handle.0.input_gate.close();
     });
     let mut stopped = handle.0.stop.subscribe();
+    let mut input_closed = handle.0.input_gate.subscribe();
     let mut integration_tick = tokio::time::interval(std::time::Duration::from_millis(100));
     integration_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let outcome = loop {
         if *stopped.borrow() {
             break Phase::Closed;
         }
-        let hook = {
+        let input_open = !*input_closed.borrow_and_update();
+        let hook = if input_open {
             let mut terminal = session.terminal.lock().unwrap();
             integration.poll(&mut terminal, !input.is_empty())
+        } else {
+            None
         };
         handle.0.snapshot.send_if_modified(|s| {
             let next = integration.status();
@@ -810,7 +854,7 @@ async fn drive(
             true
         });
         if let Some(bytes) = hook {
-            let result = tokio::select! {biased;_ = wait_for_stop(&mut stopped)=>break Phase::Closed,result=session.write(&bytes)=>result};
+            let result = tokio::select! {biased;_ = wait_for_stop(&mut stopped)=>break Phase::Closed,_ = wait_for_stop(&mut input_closed)=>continue,result=session.write(&bytes)=>result};
             if let Err(error) = result {
                 integration.write_failed();
                 handle.0.snapshot.send_modify(|s| {
@@ -822,6 +866,7 @@ async fn drive(
         tokio::select! {
             _ = integration_tick.tick(), if integration.pending() => {},
             _ = wait_for_stop(&mut stopped) => break Phase::Closed,
+            _ = input_closed.changed(), if input_open => {},
             event = events.recv() => match event {
                 Some(SessionEvent::Exited(code)) => break Phase::Exited(code),
                 Some(SessionEvent::ClosedByUser) => break Phase::Closed,
@@ -853,8 +898,9 @@ async fn drive(
                 },
                 None => break sdk_outcome(&session).await,
             },
-            queued = input.recv() => {
+            queued = input.recv(), if input_open => {
                 let Some(queued) = queued else { break Phase::Closed; };
+                if *input_closed.borrow() { continue; }
                 if !matches!(&queued.input,TerminalInput::Resize(_) | TerminalInput::ConfirmIntegration(_)){integration.user_input();handle.0.snapshot.send_modify(|s|s.remote_shell=integration.status());}
                 // Validate at execution time too: a prompt may have become busy while queued.
                 let input = match queued.input {
@@ -891,13 +937,26 @@ async fn drive(
                 let result = tokio::select! {
                     biased;
                     _ = wait_for_stop(&mut stopped) => break Phase::Closed,
+                    _ = wait_for_stop(&mut input_closed) => continue,
                     result = operation => result,
                 };
                 if let Some(reply) = queued.reply { let _ = reply.send(result.as_ref().map(|_| ()).map_err(ToString::to_string)); }
-                if let Err(error) = result { break Phase::Failed(error.to_string()); }
+                if let Err(error) = result {
+                    if *input_closed.borrow() { continue; }
+                    #[cfg(feature = "sdk-next")]
+                    {
+                        // A rejected SDK write can race its final notification. Keep its cause.
+                        let _ = error;
+                        handle.0.input_gate.close();
+                        break sdk_outcome(&session).await;
+                    }
+                    #[cfg(not(feature = "sdk-next"))]
+                    break Phase::Failed(error.to_string());
+                }
             },
         }
     };
+    handle.0.input_gate.close();
     handle.0.stop.send_replace(true);
     session.close();
     let result = connection.close().await;

@@ -189,7 +189,7 @@ impl Probe {
             directory: ui.get_editor_directory().to_string(),
             error: ui.get_editor_error().to_string(),
             focus: ui.get_editor_focused(),
-            status: ui.get_status().to_string(),
+            status: ui.get_status_message().to_string(),
             menu_focus: ui.get_context_focused(),
             panes: ui.get_panes().row_count(),
             english: ui.get_settings_english(),
@@ -293,6 +293,28 @@ async fn scenario(
         .await?
         .status
         .contains(if english { "copied" } else { "已复制" }));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        driver
+            .send(Command::Read)
+            .await?
+            .status
+            .contains(if english { "copied" } else { "已复制" }),
+        "copy notice was overwritten by a subsequent terminal frame"
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while driver
+            .send(Command::Read)
+            .await?
+            .status
+            .contains(if english { "copied" } else { "已复制" })
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await
+    .map_err(io::Error::other)??;
     driver.send(Command::Menu(key.clone())).await?;
     driver.send(Command::MenuAction(7)).await?;
     sessions.wait().await.map_err(io::Error::other)?;

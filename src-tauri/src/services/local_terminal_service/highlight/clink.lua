@@ -5,6 +5,8 @@ local command_token = '__COMMAND_TOKEN__'
 local command_sequence = 0
 local clear_key = [["\e[24;7~"]]
 local clear_macro = [["luafunc:__fstty_clear_input"]]
+local control_key = [["\C-x\C-y"]]
+local control_prefix = [["\C-x"]]
 function __fstty_clear_input(buffer)
     buffer:beginundogroup()
     buffer:remove(1, buffer:getlength()+1)
@@ -73,6 +75,13 @@ clink.onbeginedit(function()
     if command_token ~= '' then
         local binding, kind = rl.getbinding(clear_key, 'emacs')
         if not binding and not kind then rl.setbinding(clear_key, clear_macro, 'emacs') end
+        -- Extend only an unused chord or an existing prefix keymap. Never turn
+        -- a user's Ctrl+X action into a prefix or replace a complete binding.
+        local prefix, prefix_kind = rl.getbinding(control_prefix, 'emacs')
+        local control, control_kind = rl.getbinding(control_key, 'emacs')
+        if not control and not control_kind and not prefix and (not prefix_kind or prefix_kind == 'keymap') then
+            rl.setbinding(control_key, clear_macro, 'emacs')
+        end
     end
     -- Clink reloads the shared settings at each edit; this flag belongs to
     -- this process, including when another tab uses a different snapshot.
@@ -101,6 +110,13 @@ function prompt:filter(value)
     if command_token ~= '' then
         local binding = rl.getbinding(clear_key)
         global_phase('input:' .. ((binding == clear_macro or binding == 'luafunc:__fstty_clear_input') and 'clear' or 'copy'))
+        -- Check the active keymap each prompt; other modes or changed bindings
+        -- must withdraw the capability before FsTTY fills a command.
+        local control = rl.getbinding(control_key)
+        local prefix, prefix_kind = rl.getbinding(control_prefix)
+        if not prefix and prefix_kind == 'keymap' and (control == clear_macro or control == 'luafunc:__fstty_clear_input') then
+            global_phase('clear-control')
+        end
     end
     if token == '' then return value end
     return value .. '\27]133;B\7\27]777;fstty-highlight:' .. token .. ':input\7'

@@ -1073,7 +1073,7 @@ impl ConnectionManager {
 async fn open_sftp_with_handle(
     handle: &mut client::Handle<SshClient>,
 ) -> Result<SftpSession, AppError> {
-    let channel = time::timeout(SFTP_TIMEOUT, handle.channel_open_session())
+    let mut channel = time::timeout(SFTP_TIMEOUT, handle.channel_open_session())
         .await
         .map_err(|_| AppError::Sftp("创建 SFTP 通道超时".to_owned()))?
         .map_err(|_| AppError::Sftp("无法创建 SFTP 通道".to_owned()))?;
@@ -1081,10 +1081,48 @@ async fn open_sftp_with_handle(
         .request_subsystem(true, "sftp")
         .await
         .map_err(|_| AppError::Sftp("服务器拒绝 SFTP 子系统".to_owned()))?;
-    time::timeout(SFTP_TIMEOUT, SftpSession::new(channel.into_stream()))
-        .await
-        .map_err(|_| AppError::Sftp("初始化 SFTP 超时".to_owned()))?
-        .map_err(|_| AppError::Sftp("初始化 SFTP 失败".to_owned()))
+    // Sending a request does not await its reply. Reject explicitly before starting SFTP.
+    // Some peers send startup bytes before Success; preserve them rather than dropping data.
+    let ready = time::timeout(SFTP_TIMEOUT, async {
+        let mut pending = Vec::new();
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => return Ok(pending),
+                Some(ChannelMsg::Failure) => {
+                    return Err(AppError::Sftp("服务器拒绝 SFTP 子系统".into()))
+                }
+                Some(ChannelMsg::Close | ChannelMsg::Eof) | None => {
+                    return Err(AppError::Sftp("SFTP 子系统确认前通道已关闭".into()))
+                }
+                Some(ChannelMsg::Data { data }) => {
+                    if data.len() > (64 * 1024usize).saturating_sub(pending.len()) {
+                        return Err(AppError::Sftp("SFTP 子系统确认前的数据过多".into()));
+                    }
+                    pending.extend_from_slice(&data);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| AppError::Sftp("等待 SFTP 子系统确认超时".into()))
+    .and_then(|result| result);
+    let pending = match ready {
+        Ok(pending) => pending,
+        Err(error) => {
+            let _ = time::timeout(SFTP_TIMEOUT, channel.close()).await;
+            return Err(error);
+        }
+    };
+    let (reader, writer) = tokio::io::split(channel.into_stream());
+    let reader = tokio::io::AsyncReadExt::chain(std::io::Cursor::new(pending), reader);
+    time::timeout(
+        SFTP_TIMEOUT,
+        SftpSession::new(tokio::io::join(reader, writer)),
+    )
+    .await
+    .map_err(|_| AppError::Sftp("初始化 SFTP 超时".to_owned()))?
+    .map_err(|_| AppError::Sftp("初始化 SFTP 失败".to_owned()))
 }
 
 async fn open_sftp(entry: &ConnectionEntry) -> Result<SftpSession, AppError> {

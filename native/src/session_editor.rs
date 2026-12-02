@@ -538,7 +538,7 @@ impl Ui {
                 ui.set_editor_busy(self.runtime.sessions.status().busy);
                 ui.invoke_focus_editor_browse();
             } else {
-                ui.set_status(match result {
+                ui.invoke_app_notice(match result {
                     Ok(fstty_core::desktop_actions::Outcome::Copied) => {
                         if ui.get_settings_english() {
                             "Terminal information copied.".into()

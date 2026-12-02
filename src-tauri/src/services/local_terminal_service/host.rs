@@ -1,8 +1,9 @@
 #[cfg(test)]
 #[path = "host_input_fixture.rs"]
 mod input_fixture;
+#[cfg(any(test, not(feature = "native-runtime-probe")))]
+use super::discovery;
 use super::{
-    discovery,
     pipe::DuplexPipe,
     protocol::{self, Request, Response, Startup},
     startup_errors as startup,
@@ -192,7 +193,10 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
         std::env::set_var("FSTTY_HIGHLIGHT_ONLY", "1");
         std::env::set_var("CLINK_NO_REMOTE_COLORING", "1");
     }
+    #[cfg(not(feature = "native-runtime-probe"))]
     let program = discovery::resolve(startup.shell)?;
+    #[cfg(feature = "native-runtime-probe")]
+    let program = super::runtime_probe::resolve(startup.shell, startup.elevated)?;
     #[cfg(test)]
     let program = input_fixture::program(startup.shell, program);
     let highlight = super::highlighting::prepare(
@@ -392,12 +396,15 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
     });
     let (control_tx, control_rx) = mpsc::sync_channel(16);
     let mut control_pipe = pipe.clone();
+    let disconnected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let control_disconnected = disconnected.clone();
     std::thread::spawn(move || {
         while let Ok(request) = protocol::read::<Request>(&mut control_pipe) {
             if control_tx.send(request).is_err() {
                 break;
             }
         }
+        control_disconnected.store(true, std::sync::atomic::Ordering::Release);
     });
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(16);
     std::thread::spawn(move || {
@@ -430,7 +437,12 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
             }
             break;
         }
-        match control_rx.recv_timeout(Duration::from_millis(20)) {
+        let request = control_rx.recv_timeout(Duration::from_millis(20));
+        // Prefer observed EOF over another queued input or resize.
+        if disconnected.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
+        match request {
             Ok(Request::Input { data }) if data.len() <= protocol::MAX_INPUT => {
                 // Apply bounded backpressure to writes. The GUI owns an
                 // independent process handle and can stop a blocked host.
@@ -470,6 +482,8 @@ fn serve(pipe: &mut DuplexPipe, startup: Startup) -> Result<(), String> {
     let _ = reader.join();
     let _ = exit_tx.send(exit_code);
     let _ = writer.join();
+    // The injected DLL must be unmapped before Prepared drops its files.
+    child.stop_and_wait()?;
     Ok(())
 }
 

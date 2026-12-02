@@ -6,6 +6,7 @@ pub mod history_management;
 pub mod mcp_command_policy;
 pub mod models;
 pub mod native_lifecycle;
+pub mod remote_browser;
 pub mod remote_shell;
 pub mod settings_service;
 pub mod shortcuts;

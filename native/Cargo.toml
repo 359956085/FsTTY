@@ -7,16 +7,20 @@ publish = false
 [workspace]
 
 [features]
-# Enabled only while validating the paired, not-yet-published SDK revision.
+# Full native capabilities provided by the published alpha.3 SDK.
+# Retain the switch for explicit legacy baseline diagnostics.
+default = ["sdk-next"]
 sdk-next = []
+# Explicit diagnostic build only; never enabled by default.
+runtime-probe = ["fstty-backend/native-runtime-probe"]
 
 [dependencies]
 fstty-backend = { package = "fstty", path = "../src-tauri", default-features = false }
 fstty-core = { path = "../src-tauri/core" }
 slint = { version = "~1.19.0", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "unstable-winit-030", "unstable-fontique-012"] }
-slint-term = { git = "https://github.com/359956085/slint_term", rev = "2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2", default-features = false }
-slint-term-core = { git = "https://github.com/359956085/slint_term", rev = "2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2" }
-slint-term-transport = { git = "https://github.com/359956085/slint_term", rev = "2a8bd6a1ebe1599a8a7a7e8c0c6dd0fd2b02e8f2", default-features = false }
+slint-term = { version = "=0.1.0-alpha.3", default-features = false }
+slint-term-core = { version = "=0.1.0-alpha.3", default-features = false }
+slint-term-transport = { version = "=0.1.0-alpha.3", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 uuid = { version = "1", features = ["v4"] }
 

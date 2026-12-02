@@ -1,0 +1,9 @@
+import {Icons} from "icons.slint";
+import {TerminalKind} from "workspace-tab.slint";
+// Decorative application identity, with no event surface or font glyph dependency.
+export component SessionTypeIcon inherits Rectangle {
+    in property<TerminalKind> kind;
+    width:32px;height:32px;border-radius:7px;
+    background:root.kind==TerminalKind.ssh ? #00b894 : root.kind==TerminalKind.powershell ? #2985fa : root.kind==TerminalKind.git-bash ? #ff643e : #424d57;
+    Image {width:32px;height:32px;source:root.kind==TerminalKind.ssh ? Icons.session-ssh : root.kind==TerminalKind.powershell ? Icons.session-powershell : root.kind==TerminalKind.git-bash ? Icons.session-git-bash : Icons.session-cmd;accessible-role:none;}
+}

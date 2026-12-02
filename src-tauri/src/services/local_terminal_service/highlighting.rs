@@ -139,7 +139,7 @@ mod platform {
         io::{Read, Write},
         mem::size_of,
         os::windows::fs::{MetadataExt, OpenOptionsExt},
-        path::PathBuf,
+        path::{Path, PathBuf},
         ptr::{null, null_mut},
     };
     use windows_sys::Win32::{
@@ -168,6 +168,9 @@ mod platform {
             // This directory is freshly created by this host, never a user path.
             if let Err(error) = fs::remove_dir_all(&self.directory) {
                 log::warn!("local-highlight cleanup: {error}");
+                crate::logging::record_local_terminal_host_failure(&format!(
+                    "local-highlight resource cleanup unconfirmed: {error}"
+                ));
             }
             self.root.take();
         }
@@ -328,13 +331,64 @@ mod platform {
         lease.files.push(file);
         Ok(())
     }
-    fn lease(elevated: bool) -> Result<Lease, String> {
-        let (parent, root) = if elevated {
-            let (path, handle) = protected_root()?;
-            (path, Some(handle))
-        } else {
-            (std::env::temp_dir(), None)
+    // Executable helpers must not inherit a low mandatory label from a caller's
+    // TEMP override. Do not change labels or Shell TEMP; use the OS user cache.
+    fn user_root() -> Result<(PathBuf, Handle), String> {
+        let mut folder = [0u16; 260];
+        let result = unsafe {
+            SHGetFolderPathW(
+                null_mut(),
+                CSIDL_LOCAL_APPDATA as i32,
+                null_mut(),
+                0,
+                folder.as_mut_ptr(),
+            )
         };
+        if result < 0 {
+            return Err(format!(
+                "Clink known-folder lookup failed HRESULT={result:#x}"
+            ));
+        }
+        let end = folder.iter().position(|v| *v == 0).unwrap_or(folder.len());
+        cache_root_at(Path::new(&String::from_utf16_lossy(&folder[..end])))
+    }
+    fn cache_root_at(parent: &Path) -> Result<(PathBuf, Handle), String> {
+        if !parent.is_absolute() {
+            return Err("Clink cache parent must be absolute".into());
+        }
+        let metadata = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Clink cache parent has an unexpected type or reparse point".into());
+        }
+        let root = parent.join("FsTTYClinkHost");
+        match fs::create_dir(&root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let name = wide(&root);
+        let handle = Handle(unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        });
+        if handle.0 == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let metadata = fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Clink cache has an unexpected type or reparse point".into());
+        }
+        // No delete sharing: pin this root until every per-host lease has ended.
+        Ok((root, handle))
+    }
+    fn lease_in(parent: PathBuf, root: Option<Handle>) -> Result<Lease, String> {
         let directory = parent.join(format!("fstty-clink-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).map_err(|e| e.to_string())?;
         Ok(Lease {
@@ -343,6 +397,15 @@ mod platform {
             root,
         })
     }
+    fn lease(elevated: bool) -> Result<Lease, String> {
+        let (parent, root) = if elevated {
+            let (path, handle) = protected_root()?;
+            (path, Some(handle))
+        } else {
+            (std::env::temp_dir(), None)
+        };
+        lease_in(parent, root)
+    }
     fn clink(
         token: Option<&str>,
         history_token: Option<&str>,
@@ -350,7 +413,12 @@ mod platform {
         profile: Option<&Profile>,
         command_token: Option<&str>,
     ) -> Result<Lease, String> {
-        let mut lease = lease(elevated)?;
+        let mut lease = if elevated {
+            lease(true)?
+        } else {
+            let (parent, handle) = user_root()?;
+            lease_in(parent, Some(handle))?
+        };
         write_locked(&mut lease, "clink_x64.exe", CLINK_EXE)?;
         write_locked(&mut lease, "clink_dll_x64.dll", CLINK_DLL)?;
         let settings = CLINK_SETTINGS.replace("history.save = True", "history.save = False");
@@ -519,6 +587,49 @@ mod platform {
                     _profile: None,
                 }
             }
+        }
+    }
+    #[cfg(test)]
+    mod cache_tests {
+        use super::*;
+        fn fixture() -> PathBuf {
+            let parent = std::env::temp_dir()
+                .join(format!("fstty-clink-cache-test-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&parent).unwrap();
+            parent
+        }
+        #[test]
+        fn cache_collision_preserves_the_existing_file() {
+            let parent = fixture();
+            let root = parent.join("FsTTYClinkHost");
+            fs::write(&root, b"existing data").unwrap();
+            assert!(cache_root_at(&parent).is_err());
+            assert_eq!(fs::read(&root).unwrap(), b"existing data");
+            fs::remove_file(root).unwrap();
+            fs::remove_dir(parent).unwrap();
+        }
+        #[test]
+        fn concurrent_leases_pin_the_root_and_only_remove_their_own_files() {
+            let parent = fixture();
+            let (root, h1) = cache_root_at(&parent).unwrap();
+            let (_, h2) = cache_root_at(&parent).unwrap();
+            let mut one = lease_in(root.clone(), Some(h1)).unwrap();
+            let mut two = lease_in(root.clone(), Some(h2)).unwrap();
+            write_locked(&mut one, "one.txt", b"one").unwrap();
+            write_locked(&mut two, "two.txt", b"two").unwrap();
+            let first = one.directory.clone();
+            let second = two.directory.clone();
+            let moved = parent.join("moved");
+            assert!(fs::rename(&root, &moved).is_err());
+            drop(one);
+            assert!(!first.exists());
+            assert_eq!(fs::read(second.join("two.txt")).unwrap(), b"two");
+            assert!(fs::rename(&root, &moved).is_err());
+            drop(two);
+            assert!(!second.exists());
+            fs::rename(root, &moved).unwrap();
+            fs::remove_dir(moved).unwrap();
+            fs::remove_dir(parent).unwrap();
         }
     }
 }

@@ -1,3 +1,4 @@
+import {Icons, IconButton} from "icons.slint";
 import {GroupField} from "group-field.slint";
 import {VerticalBox,HorizontalBox,Button,LineEdit,ComboBox,CheckBox,ScrollView} from "std-widgets.slint";
 export component SessionEditor inherits Rectangle {
@@ -52,7 +53,7 @@ export component SessionEditor inherits Rectangle {
                     }
                     VerticalBox{visible:root.kind!=0;padding:0px;spacing:4px;
                         Text{text:root.english ? "Starting directory (optional)" : "起始目录（可选）";color:root.text-color;}
-                        HorizontalBox{padding:0px;spacing:4px;directory-input:=LineEdit{text<=>root.directory;enabled:!root.busy;}browse-button:=Button{width:36px;text:"…";accessible-label:root.english ? "Choose directory" : "选择目录";enabled:!root.busy;clicked=>{root.browse();}}}
+                        HorizontalBox{padding:0px;spacing:4px;directory-input:=LineEdit{text<=>root.directory;enabled:!root.busy;}browse-button:=IconButton{width:36px;symbol:Icons.ellipsis;accessible-label:root.english ? "Choose directory" : "选择目录";enabled:!root.busy;clicked=>{root.browse();}}}
                         admin-input:=CheckBox{text:root.english ? "Run as administrator" : "以管理员身份运行";checked<=>root.admin;enabled:!root.busy;}
                     }
                     Text{visible:root.kind==0;text:root.english ? "Credentials are entered only in the Windows security window. Security actions use the saved session." : "凭据仅在 Windows 安全窗口输入。安全操作使用已保存的会话。";color:root.text-color;wrap:word-wrap;}

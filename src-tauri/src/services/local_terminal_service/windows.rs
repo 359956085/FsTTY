@@ -265,15 +265,37 @@ pub(super) fn quote(path: &Path) -> String {
 pub(super) struct ChildProcess(pub Handle);
 impl ChildProcess {
     pub(super) fn stop_and_wait(self) -> Result<(), String> {
-        unsafe {
-            TerminateProcess(self.0 .0, 1);
-            if windows_sys::Win32::System::Threading::WaitForSingleObject(self.0 .0, 3000)
-                != windows_sys::Win32::Foundation::WAIT_OBJECT_0
-            {
-                return Err("等待本地终端 Host 退出超时".into());
-            }
+        if self.wait_for_exit(
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(3),
+        )? {
+            crate::logging::record_local_terminal_host_failure(
+                "local-terminal forced termination after graceful deadline; resource cleanup unconfirmed",
+            );
         }
         Ok(())
+    }
+    fn wait_for_exit(
+        &self,
+        grace: std::time::Duration,
+        total: std::time::Duration,
+    ) -> Result<bool, String> {
+        let started = std::time::Instant::now();
+        let millis = |d: std::time::Duration| d.as_millis().min(u32::MAX as u128) as u32;
+        match unsafe { WaitForSingleObject(self.0 .0, millis(grace.min(total))) } {
+            WAIT_OBJECT_0 => return Ok(false),
+            WAIT_TIMEOUT => {}
+            _ => return Err(error("无法等待本地终端退出")),
+        }
+        let terminated = unsafe { TerminateProcess(self.0 .0, 1) } != 0;
+        if !terminated && unsafe { WaitForSingleObject(self.0 .0, 0) } != WAIT_OBJECT_0 {
+            return Err(error("无法结束本地终端"));
+        }
+        let remaining = total.saturating_sub(started.elapsed());
+        if unsafe { WaitForSingleObject(self.0 .0, millis(remaining)) } != WAIT_OBJECT_0 {
+            return Err("等待本地终端 Host 退出超时".into());
+        }
+        Ok(terminated)
     }
 }
 impl Drop for ChildProcess {
@@ -299,6 +321,81 @@ mod tests {
             )),
             startup::PERMISSION
         );
+    }
+
+    #[test]
+    fn host_wait_allows_destructors_and_bounds_the_forced_fallback() {
+        use std::{
+            os::windows::{io::AsRawHandle, process::CommandExt},
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        if let Ok(role) = std::env::var("FSTTY_TEST_CLOSE_ROLE") {
+            struct Marker(std::path::PathBuf);
+            impl Drop for Marker {
+                fn drop(&mut self) {
+                    std::fs::write(&self.0, b"dropped").unwrap();
+                }
+            }
+            let directory =
+                std::path::PathBuf::from(std::env::var_os("FSTTY_TEST_CLOSE_DIRECTORY").unwrap());
+            let _marker = Marker(directory.join("destructor.ran"));
+            std::fs::write(directory.join("ready"), b"").unwrap();
+            loop {
+                if role == "normal" && directory.join("finish.now").exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        for role in ["normal", "blocked"] {
+            let directory =
+                std::env::temp_dir().join(format!("fstty-close-wait-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&directory).unwrap();
+            let mut process = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "services::local_terminal_service::windows::tests::host_wait_allows_destructors_and_bounds_the_forced_fallback", "--nocapture"])
+                .env("FSTTY_TEST_CLOSE_ROLE", role).env("FSTTY_TEST_CLOSE_DIRECTORY", &directory)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+            let mut duplicate = null_mut();
+            assert_ne!(
+                unsafe {
+                    DuplicateHandle(
+                        GetCurrentProcess(),
+                        process.as_raw_handle(),
+                        GetCurrentProcess(),
+                        &mut duplicate,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    )
+                },
+                0
+            );
+            let child = ChildProcess(Handle(duplicate));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !directory.join("ready").exists() {
+                assert!(Instant::now() < deadline, "owned child did not initialise");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::fs::write(directory.join("finish.now"), b"").unwrap();
+            let grace = if role == "normal" {
+                Duration::from_secs(2)
+            } else {
+                Duration::from_millis(200)
+            };
+            let forced = child
+                .wait_for_exit(grace, grace + Duration::from_secs(1))
+                .unwrap();
+            assert_eq!(forced, role == "blocked");
+            assert_eq!(directory.join("destructor.ran").exists(), role == "normal");
+            assert_eq!(process.wait().unwrap().success(), role == "normal");
+            drop(child);
+            for file in ["ready", "finish.now", "destructor.ran"] {
+                let _ = std::fs::remove_file(directory.join(file));
+            }
+            std::fs::remove_dir(directory).unwrap();
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { expect, it } from 'vitest';
+import { runWindowsFixture } from './windows-fixture-process.mjs';
 
 // NSIS is a packaging tool, not a prerequisite for ordinary frontend checks.
 // FSTTY_NSIS_DIR enables this native fixture with the same NSIS used to package.
@@ -13,7 +14,7 @@ const candidates = [
 ];
 const compiler = candidates.find(candidate => candidate && existsSync(candidate));
 
-it.skipIf(process.platform !== 'win32' || !compiler)('activates only after the visible welcome page and cancels deferred work in NSIS', () => {
+it.skipIf(process.platform !== 'win32' || !compiler)('activates only after the visible welcome page and cancels deferred work in NSIS', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'fstty-wizard-focus-'));
   const executable = join(directory, 'fixture.exe');
   const resultFile = join(directory, 'result.ini');
@@ -34,10 +35,15 @@ it.skipIf(process.platform !== 'win32' || !compiler)('activates only after the v
         : ['active', 'success', 'denied', 'hidden', 'minimized', 'earlyleave', 'closed', 'back', 'silent', 'update'];
       for (const scenario of scenarios) {
         rmSync(resultFile, { force: true });
-        const run = spawnSync(executable, [
+        const run = await runWindowsFixture(executable, [
           ...(scenario === 'silent' ? ['/S'] : []),
           `/CASE=${scenario}`,
-        ], { windowsHide: false, timeout: 10_000 });
+        ], { timeout: 10_000 });
+        if (process.env.FSTTY_FOCUS_PROCESS_REPORT) {
+          appendFileSync(process.env.FSTTY_FOCUS_PROCESS_REPORT, JSON.stringify({
+            native, scenario, spawnMs: run.spawnMs, runMs: run.runMs, status: run.status, error: run.error,
+          }) + '\n');
+        }
         expect(run.error, scenario).toBeUndefined();
         expect(run.status, scenario).toBe(0);
         const result = Object.fromEntries(readFileSync(resultFile, 'utf8')

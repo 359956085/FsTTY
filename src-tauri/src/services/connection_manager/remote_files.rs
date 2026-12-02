@@ -113,6 +113,17 @@ pub(super) fn sort_file_entries(files: &mut Vec<FileEntry>) {
 }
 
 impl ConnectionManager {
+    /// Return a normalized path alongside the existing read-only directory query.
+    pub(crate) async fn browse_directory(
+        &self,
+        connection: &str,
+        path: &str,
+    ) -> Result<fstty_core::remote_browser::Directory, AppError> {
+        let path = normalize_remote_path(path)?;
+        let entries = self.list_files(connection, &path).await?;
+        Ok(fstty_core::remote_browser::Directory { path, entries })
+    }
+
     pub async fn list_files(
         &self,
         connection_id: &str,

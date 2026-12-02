@@ -38,6 +38,8 @@ enum Command {
     Theme(i32),
     Narrow,
     Reattach,
+    Dismiss,
+    Modal(u8, &'static str),
 }
 struct Snapshot {
     open: bool,
@@ -48,6 +50,7 @@ struct Snapshot {
     more: bool,
     english: bool,
     consumed: bool,
+    modal_error: Option<String>,
 }
 impl Probe {
     pub fn finished(&self) -> bool {
@@ -59,8 +62,15 @@ impl Probe {
         };
         history.sync(ui);
         let mut consumed = true;
+        let mut modal_error = None;
         match command {
             Command::Read => {}
+            Command::Dismiss => ui.invoke_history_cancel(),
+            Command::Modal(kind, path) => {
+                modal_error = modal_contract(ui, history, tabs, kind, path)
+                    .err()
+                    .map(|e| e.to_string());
+            }
             Command::Reattach => {
                 if let Some(b) = tabs
                     .borrow()
@@ -115,8 +125,132 @@ impl Probe {
             more: ui.get_history_more(),
             english: ui.get_settings_english(),
             consumed,
+            modal_error,
         });
     }
+}
+// Same UI turn: a previously rendered history row/cancel/key arrives after a modal.
+fn modal_contract(
+    ui: &NativeWindow,
+    history: &history::Ui,
+    tabs: &Rc<RefCell<Vec<TabView>>>,
+    kind: u8,
+    path: &str,
+) -> io::Result<()> {
+    let check = |ok: bool, message: String| {
+        if ok {
+            Ok(())
+        } else {
+            Err(io::Error::other(message))
+        }
+    };
+    let active = ui.get_active_tab();
+    let terminal = tabs.borrow()[active as usize].terminal.clone();
+    let screen = terminal
+        .screen()
+        .ok_or_else(|| io::Error::other("history modal screen missing"))?;
+    let generation = terminal.generation();
+    let row = ui
+        .get_history_rows()
+        .row_data(0)
+        .ok_or_else(|| io::Error::other("history modal row missing"))?;
+    let token = ui.get_history_token();
+    let index = ui.get_history_active();
+    let count = ui.get_history_rows().row_count();
+    let set = |value| match kind {
+        0 => ui.set_settings_open(value),
+        1 => ui.set_editor_open(value),
+        2 => ui.set_group_open(value),
+        3 => ui.set_context_open(value),
+        4 => ui.set_work_menu_open(value),
+        5 => ui.set_light_blocking(value),
+        6 => ui.set_shell_confirm_open(value),
+        _ => ui.set_manage_confirm(if value { 4 } else { -1 }),
+    };
+    let focused = || match kind {
+        6 => ui.get_shell_confirm_focused() == 1,
+        7 => ui.get_manage_confirm_focused() == 1,
+        _ => true,
+    };
+    if path == "open" {
+        history.close(ui, false);
+    }
+    set(true);
+    if kind == 6 {
+        ui.invoke_focus_shell_confirmation();
+        ui.invoke_shell_confirm_next(false);
+    } else if kind == 7 {
+        ui.invoke_focus_manage_confirm();
+        ui.invoke_manage_confirm_next(false);
+    }
+    let result = (|| -> io::Result<()> {
+        check(focused(), format!("{path}/{kind}: modal focus unavailable"))?;
+        match path {
+            "choose" => {
+                ui.invoke_history_choose(row.id.clone(), row.token.clone());
+                check(
+                    !ui.get_history_busy(),
+                    format!("{path}/{kind}: modal accepted history input"),
+                )?;
+            }
+            "open" => {
+                ui.invoke_history_toggle();
+                check(
+                    !ui.get_history_open(),
+                    format!("{path}/{kind}: history opened during modal"),
+                )?;
+            }
+            "search" => history.open(ui, true),
+            "cancel" => ui.invoke_history_cancel(),
+            "key" => check(
+                !history.key(ui, "Enter", Default::default(), false, false, true),
+                format!("{path}/{kind}: history consumed higher-priority key"),
+            )?,
+            "query" => {
+                ui.invoke_history_query_change("FSTTY_BLOCKED_QUERY".into());
+                check(
+                    ui.get_history_token() == token && ui.get_history_rows().row_count() == count,
+                    format!("{path}/{kind}: blocked query replaced history"),
+                )?;
+            }
+            _ => {
+                ui.invoke_history_move(-1);
+                check(
+                    ui.get_history_active() == index,
+                    format!("{path}/{kind}: blocked navigation changed selection"),
+                )?;
+            }
+        }
+        check(
+            focused(),
+            format!("{path}/{kind}: history stole modal focus"),
+        )?;
+        history.sync(ui);
+        check(
+            !ui.get_history_open() && !ui.get_history_enabled(),
+            format!("{path}/{kind}: stale panel remained usable"),
+        )?;
+        check(
+            focused(),
+            format!("{path}/{kind}: completion restored terminal focus"),
+        )?;
+        check(
+            ui.get_active_tab() == active
+                && terminal.accepts_input()
+                && terminal.generation() == generation
+                && Arc::ptr_eq(&screen, &terminal.screen().unwrap()),
+            format!("{path}/{kind}: terminal was replaced or stopped"),
+        )?;
+        Ok(())
+    })();
+    if result.is_err() {
+        crate::workspace_probe::capture(ui, &format!("history-modal-{path}-{kind}-failure"));
+    }
+    history.close(ui, false);
+    set(false);
+    result?;
+    println!("history modal: {path}/{kind} passed");
+    Ok(())
 }
 impl Driver {
     async fn send(&self, c: Command) -> io::Result<Snapshot> {
@@ -160,6 +294,20 @@ impl Drop for Finish {
         self.0.store(true, Ordering::Release);
     }
 }
+fn draft_is_visible(rows: &[(bool, String)], needle: &str) -> bool {
+    let mut logical_line = String::new();
+    for (continued, row) in rows {
+        if !continued {
+            logical_line.clear();
+        }
+        logical_line.push_str(row);
+        if logical_line.contains(needle) {
+            return true;
+        }
+    }
+    false
+}
+
 async fn scenario(
     driver: Driver,
     workspace: Workspace,
@@ -170,6 +318,130 @@ async fn scenario(
 ) -> io::Result<()> {
     eprintln!("history stage: open/paging");
     driver.send(Command::Focus).await?;
+    let require_wrap = std::env::var_os("FSTTY_HISTORY_WRAP_DRAFT").is_some();
+    let draft = if require_wrap {
+        let screen = second
+            .screen()
+            .ok_or_else(|| io::Error::other("draft screen missing"))?;
+        let t = screen.lock().unwrap();
+        let cursor = t
+            .cursor()
+            .ok_or_else(|| io::Error::other("draft cursor missing"))?;
+        let columns = usize::from(t.size().cols());
+        let padding = (columns - 1 + columns - (cursor.col + 5) % columns) % columns;
+        // Keep the command nonblank-prefixed so ignore_space cannot hide execution.
+        format!("echo {}FSTTY_DRAFT_MUST_NOT_RUN", " ".repeat(padding)).into_bytes()
+    } else {
+        b"echo FSTTY_DRAFT_MUST_NOT_RUN".to_vec()
+    };
+    second.input(TerminalInput::Write(draft)).await?;
+    eprintln!("history draft written; waiting for display");
+    // Keep failure evidence in this isolated fixture, never in production I/O.
+    // In particular, a queued write acknowledgement is not an echo acknowledgement.
+    let started = std::time::Instant::now();
+    let mut samples = std::collections::VecDeque::new();
+    let displayed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (displayed, state) = {
+                let screen = second.screen().unwrap();
+                let t = screen.lock().unwrap();
+                let rows = (0..t.size().rows() as usize)
+                    .map(|row| {
+                        (
+                            t.row_is_wrapped(row),
+                            t.row(row)
+                                .into_iter()
+                                .map(|cell| cell.text)
+                                .collect::<String>(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let displayed = draft_is_visible(&rows, "FSTTY_DRAFT_MUST_NOT_RUN");
+                (
+                    displayed,
+                    format!(
+                        "size={:?} cursor={:?} generation={:?} snapshot={:?} rows={rows:?}",
+                        t.size(),
+                        t.cursor(),
+                        second.generation(),
+                        second.snapshot()
+                    ),
+                )
+            };
+            if samples
+                .back()
+                .is_none_or(|(_, previous)| previous != &state)
+            {
+                if samples.len() == 16 {
+                    samples.pop_front();
+                }
+                samples.push_back((started.elapsed(), state));
+            }
+            if displayed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if let Err(error) = displayed {
+        eprintln!("history draft display timeout; samples={samples:?}");
+        driver.send(Command::Capture).await?;
+        return Err(io::Error::other(error));
+    }
+    if require_wrap {
+        let screen = second.screen().unwrap();
+        let t = screen.lock().unwrap();
+        let physical_match = (0..usize::from(t.size().rows())).any(|row| {
+            t.row(row)
+                .into_iter()
+                .map(|cell| cell.text)
+                .collect::<String>()
+                .contains("FSTTY_DRAFT_MUST_NOT_RUN")
+        });
+        if physical_match {
+            return Err(io::Error::other(
+                "wrapped draft precondition was not reached",
+            ));
+        }
+        eprintln!(
+            "history draft soft-wrap verified: size={:?} cursor={:?}",
+            t.size(),
+            t.cursor()
+        );
+    }
+    eprintln!("history draft displayed; waiting for caret");
+    let screen = second.screen().unwrap();
+    let cursor = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(cursor) = screen.lock().unwrap().cursor() {
+                break cursor;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?;
+    eprintln!("history draft caret before left: {cursor:?}");
+    second
+        .input(TerminalInput::Write(b"\x1b[D".repeat(10)))
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if screen
+                .lock()
+                .unwrap()
+                .cursor()
+                .is_some_and(|now| now != cursor)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(io::Error::other)?;
+    eprintln!("history draft present, caret moved into the draft");
     let _ = driver.send(Command::Toggle).await?;
     let page = driver.ready(100).await?;
     assert!(page.more);
@@ -201,6 +473,22 @@ async fn scenario(
     assert_eq!(ids.len(), all.rows.len());
     assert!(!all.more);
     assert_eq!(all.rows[all.active as usize].0, active);
+    for path in ["choose", "open", "search", "cancel", "key", "query", "move"] {
+        for kind in [6, 5, 7, 0, 1, 2, 3, 4] {
+            if driver.send(Command::Read).await?.open {
+                driver.send(Command::Dismiss).await?;
+            }
+            driver.send(Command::Focus).await?;
+            driver.send(Command::Toggle).await?;
+            driver.ready(100).await?;
+            if let Some(error) = driver.send(Command::Modal(kind, path)).await?.modal_error {
+                return Err(io::Error::other(error));
+            }
+        }
+    }
+    driver.send(Command::Focus).await?;
+    driver.send(Command::Toggle).await?;
+    driver.ready(100).await?;
     driver
         .send(Command::Query("FSTTY_HISTORY_SELECTED".into()))
         .await?;
@@ -214,6 +502,11 @@ async fn scenario(
     driver.send(Command::Narrow).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     driver.send(Command::Capture).await?;
+    let draft_history = host
+        .list_command_history("FSTTY_DRAFT_MUST_NOT_RUN".into(), None)
+        .await
+        .map_err(io::Error::other)?;
+    assert!(draft_history.entries.is_empty(), "draft was executed");
     eprintln!("history stage: fill/no-execute");
     let selected = found.rows[0].clone();
     driver
@@ -264,7 +557,8 @@ async fn scenario(
     assert!(Arc::ptr_eq(&screen, &second.screen().unwrap()));
     eprintln!("history stage: explicit-enter");
     second.input(TerminalInput::Write(b"\r".to_vec())).await?;
-    if let Err(e) = wait_text(&second, "FSTTY_HISTORY_SELECTED").await {
+    let executed = wait_text(&second, "FSTTY_HISTORY_SELECTED").await;
+    if let Err(e) = executed {
         let t = screen.lock().unwrap();
         eprintln!(
             "history execution timeout size={:?} clear={} clipboard={:?} rows={:?}",
@@ -383,6 +677,11 @@ async fn scenario(
         .await
         .map_err(io::Error::other)?;
     assert_eq!(page.entries.len(), 2);
+    let draft_history = host
+        .list_command_history("FSTTY_DRAFT_MUST_NOT_RUN".into(), None)
+        .await
+        .map_err(io::Error::other)?;
+    assert!(draft_history.entries.is_empty(), "draft was executed");
     workspace.close_tab(first.id());
     workspace.close_tab(second.id());
     first.closed().await?;
@@ -399,7 +698,15 @@ pub fn run(
     english: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let first = workspace.start(local(LocalShell::Cmd, false))?;
-    let second = workspace.start(local(LocalShell::GitBash, false))?;
+    let insertion_shell = if std::env::args()
+        .any(|a| matches!(a.as_str(), "--smoke-history-cmd" | "--smoke-history-cmd-en"))
+    {
+        LocalShell::Cmd
+    } else {
+        LocalShell::GitBash
+    };
+    eprintln!("history insertion shell: {insertion_shell:?}");
+    let second = workspace.start(local(insertion_shell, false))?;
     executor.block_on(async {
         for t in [&first, &second] {
             wait_running(t)
@@ -531,5 +838,43 @@ impl fstty_core::desktop_actions::Platform for Clipboard {
                 Ok(Outcome::Copied)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::draft_is_visible;
+    use slint_term::core::{Terminal, TerminalSize};
+
+    fn rows(t: &Terminal) -> Vec<(bool, String)> {
+        (0..usize::from(t.size().rows()))
+            .map(|row| {
+                (
+                    t.row_is_wrapped(row),
+                    t.row(row).into_iter().map(|c| c.text).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn draft_display_matches_soft_wrapped_text_in_the_real_terminal_buffer() {
+        let mut terminal = Terminal::new(TerminalSize::new(16, 6));
+        terminal.feed(b"C:\\probe> echo FSTTY_DRAFT_MUST_NOT_RUN");
+        let rows = rows(&terminal);
+        assert!(!rows
+            .iter()
+            .any(|(_, row)| row.contains("FSTTY_DRAFT_MUST_NOT_RUN")));
+        assert!(draft_is_visible(&rows, "FSTTY_DRAFT_MUST_NOT_RUN"));
+    }
+
+    #[test]
+    fn draft_display_does_not_join_hard_lines_or_accept_incomplete_text() {
+        let mut terminal = Terminal::new(TerminalSize::new(32, 6));
+        terminal.feed(b"FSTTY_DRAFT_\r\nMUST_NOT_RUN\r\nFSTTY_DRAFT_MUST_NOT_RU");
+        assert!(!draft_is_visible(
+            &rows(&terminal),
+            "FSTTY_DRAFT_MUST_NOT_RUN"
+        ));
     }
 }

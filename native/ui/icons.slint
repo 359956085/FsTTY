@@ -1,0 +1,30 @@
+import {Button} from "std-widgets.slint";
+
+// Application-owned vector decorations: no icon-font fallback or extra input layer.
+export global Icons {
+    out property<image> session-ssh: @image-url("icons/session-ssh.svg");
+    out property<image> session-cmd: @image-url("icons/session-cmd.svg");
+    out property<image> session-powershell: @image-url("icons/session-powershell.svg");
+    out property<image> session-git-bash: @image-url("icons/session-git-bash.svg");
+    out property<image> status-dot: @image-url("icons/status-dot.svg");
+    out property<image> administrator: @image-url("icons/administrator.svg");
+    out property<image> administrator-idle: @image-url("icons/administrator-idle.svg");
+    out property<image> plus: @image-url("icons/plus.svg");
+    out property<image> close: @image-url("icons/close.svg");
+    out property<image> chevron-up: @image-url("icons/chevron-up.svg");
+    out property<image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property<image> chevron-left: @image-url("icons/chevron-left.svg");
+    out property<image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property<image> refresh: @image-url("icons/refresh.svg");
+    out property<image> star: @image-url("icons/star.svg");
+    out property<image> star-filled: @image-url("icons/star-filled.svg");
+    out property<image> ellipsis: @image-url("icons/ellipsis.svg");
+}
+export component IconButton inherits Button {
+    in property<image> symbol;
+    text: "";
+    icon: root.symbol;
+    icon-size: 14px;
+    colorize-icon: true;
+    min-width: 32px;
+}

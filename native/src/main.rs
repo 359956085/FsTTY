@@ -15,20 +15,30 @@ mod history_probe;
 mod host;
 #[cfg(feature = "sdk-next")]
 mod input_probe;
+mod input_state;
 mod lifecycle;
 mod lifecycle_probe;
 mod management_probe;
 #[cfg(feature = "sdk-next")]
 mod manual_shell_probe;
 mod menu_probe;
+mod pane_model;
 mod preferences;
 mod remote_shell;
 mod runtime;
 mod session_editor;
+mod session_identity;
 mod settings_probe;
 mod shell_integration;
 #[cfg(feature = "sdk-next")]
 mod shell_probe;
+#[cfg(feature = "sdk-next")]
+mod soak_probe;
+#[cfg(feature = "sdk-next")]
+mod ssh_light_probe;
+#[cfg(feature = "sdk-next")]
+mod ssh_probe;
+mod tab_strip_probe;
 mod window_preferences;
 mod workspace_menu;
 mod workspace_probe;
@@ -44,7 +54,6 @@ use slint_term::install_window_input;
 #[cfg(feature = "sdk-next")]
 use slint_term::{install_window_input_with_host, HostInputEvent, InputDisposition};
 use slint_term::{position_ime, Action, TerminalBinding};
-#[cfg(feature = "sdk-next")]
 use std::cell::Cell;
 use std::{cell::RefCell, io, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
@@ -101,6 +110,130 @@ struct AppearanceProbe {
     displayed: tokio::sync::watch::Sender<Option<fstty_core::appearance::Appearance>>,
     done: Arc<std::sync::atomic::AtomicBool>,
 }
+fn terminal_input_blocked(ui: &NativeWindow) -> bool {
+    input_state::blocked(ui, input_state::Owner::Terminal)
+}
+fn surface_input_allowed(ui: &NativeWindow, index: i32) -> bool {
+    index >= 0 && index == ui.get_active_tab() && !terminal_input_blocked(ui)
+}
+#[derive(Clone)]
+struct ViewFactory {
+    appearance: appearance::Runtime,
+    menu_queue: workspace_menu::Queue,
+    window_active: Rc<Cell<bool>>,
+}
+impl ViewFactory {
+    fn ensure(&self, tab: &mut TabView, ui: &NativeWindow) -> bool {
+        if tab.binding.is_some() {
+            return false;
+        }
+        let Some(screen) = tab.terminal.screen() else {
+            return false;
+        };
+        let terminal = tab.terminal.clone();
+        let weak = ui.as_weak();
+        let context_requests = self.menu_queue.clone();
+        let binding = Rc::new(RefCell::new(TerminalBinding::attach(
+            screen,
+            move |action| {
+                let result = match action {
+                    Action::Write(bytes) => terminal.try_input(TerminalInput::Write(bytes)),
+                    Action::Resize(size) => terminal.try_input(TerminalInput::Resize(size)),
+                    Action::ContextMenu(x, y) => {
+                        if let Some(screen) = terminal.screen() {
+                            let epoch = screen.lock().unwrap().view_epoch();
+                            *context_requests.borrow_mut() = Some(workspace_menu::Context {
+                                terminal: terminal.clone(),
+                                generation: terminal.generation(),
+                                epoch,
+                                x,
+                                y,
+                            });
+                        }
+                        Ok(())
+                    }
+                    Action::Error(error) => Err(io::Error::other(error)),
+                    _ => Ok(()),
+                };
+                if let Err(error) = result {
+                    terminal.report_issue(Some(error.to_string()));
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_status(error.to_string().into());
+                    }
+                }
+            },
+        )));
+
+        binding.borrow_mut().wheel_shortcuts.clear();
+        #[cfg(feature = "sdk-next")]
+        binding.borrow_mut().shortcuts.retain(|(_, _, a)| {
+            !matches!(
+                a,
+                slint_term::Shortcut::History
+                    | slint_term::Shortcut::HistorySearch
+                    | slint_term::Shortcut::Copy
+                    | slint_term::Shortcut::Paste
+            )
+        });
+        #[cfg(feature = "sdk-next")]
+        binding.borrow_mut().window_focus(self.window_active.get());
+        {
+            let value = self.appearance.controller.status().value;
+            let mut view = binding.borrow_mut();
+            view.set_font(self.appearance.font_family(value.font), value.size as f32);
+            view.set_theme(appearance::terminal(value, self.appearance.system_dark()));
+            view.focus(!ui.get_workspace_controls_focused());
+            view.fit(
+                ui.get_terminal_width(),
+                ui.get_terminal_height(),
+                ui.window().scale_factor(),
+            );
+        }
+        tab.binding = Some(binding);
+
+        true
+    }
+    // Resolve on the UI input path too: a newly selected or detached view must
+    // not wait for the next presentation tick before accepting its first input.
+    fn active(
+        &self,
+        ui: &NativeWindow,
+        tabs: &Rc<RefCell<Vec<TabView>>>,
+        require_focus: bool,
+    ) -> Option<Rc<RefCell<TerminalBinding>>> {
+        if terminal_input_blocked(ui) || (require_focus && ui.get_workspace_controls_focused()) {
+            return None;
+        }
+        let mut tabs = tabs.borrow_mut();
+        let tab = tabs.get_mut(ui.get_active_tab() as usize)?;
+        self.ensure(tab, ui);
+        let binding = tab.binding.clone()?;
+        {
+            let mut view = binding.borrow_mut();
+            view.set_attached(true);
+            if require_focus
+                && (self.window_active.get() || cfg!(not(feature = "sdk-next")))
+                && !view.is_focused()
+            {
+                #[cfg(feature = "sdk-next")]
+                view.window_focus(self.window_active.get());
+                view.focus(true);
+                view.fit(
+                    ui.get_terminal_width(),
+                    ui.get_terminal_height(),
+                    ui.window().scale_factor(),
+                );
+            } else if !require_focus {
+                view.fit(
+                    ui.get_terminal_width(),
+                    ui.get_terminal_height(),
+                    ui.window().scale_factor(),
+                );
+            }
+        }
+        Some(binding)
+    }
+}
 fn modifiers(m: KeyboardModifiers) -> Modifiers {
     Modifiers {
         ctrl: m.control,
@@ -128,7 +261,7 @@ fn append_tab(
     models.push(TerminalPane {
         key: terminal.id().to_string().into(),
         title: terminal.snapshot().title.into(),
-        ..Default::default()
+        ..session_identity::pane(&terminal, &terminal.snapshot(), ui.get_settings_english())
     });
     tabs.borrow_mut().push(TabView::new(terminal));
     ui.set_active_tab(tabs.borrow().len() as i32 - 1);
@@ -140,10 +273,15 @@ struct WindowChecks {
     manual_shell: Option<manual_shell_probe::Probe>,
     #[cfg(feature = "sdk-next")]
     budget: Option<budget_probe::Probe>,
+    #[cfg(feature = "sdk-next")]
+    soak: Option<soak_probe::Probe>,
+    #[cfg(feature = "sdk-next")]
+    ssh: Option<ssh_probe::Probe>,
     workspace_state: Option<workspace_probe::Probe>,
+    tab_strip: Option<tab_strip_probe::Probe>,
     management: Option<management_probe::Probe>,
     lifecycle: Option<lifecycle::Runtime>,
-    lightweight: Option<lifecycle_probe::Probe>,
+    lightweight: Option<Rc<dyn lifecycle_probe::Observer>>,
     duration: Option<Duration>,
     appearance: Option<AppearanceProbe>,
     settings: Option<settings_probe::Probe>,
@@ -168,7 +306,12 @@ fn show_window(
         manual_shell,
         #[cfg(feature = "sdk-next")]
         budget,
+        #[cfg(feature = "sdk-next")]
+        soak,
+        #[cfg(feature = "sdk-next")]
+        ssh,
         workspace_state: layout_probe,
+        tab_strip,
         management,
         lifecycle,
         lightweight,
@@ -184,6 +327,20 @@ fn show_window(
         application: application_probe,
     } = checks;
     let ui = NativeWindow::new()?;
+    // The window owns this transient notice timer; dropping the window cancels expiry.
+    let notice_timer = Timer::default();
+    let notice_window = ui.as_weak();
+    ui.on_app_notice(move |message| {
+        if let Some(ui) = notice_window.upgrade() {
+            ui.set_app_notice_text(message);
+            let expiry_window = ui.as_weak();
+            notice_timer.start(TimerMode::SingleShot, Duration::from_secs(3), move || {
+                if let Some(ui) = expiry_window.upgrade() {
+                    ui.set_app_notice_text("".into());
+                }
+            });
+        }
+    });
     let settings_ui = preferences::Ui::new(
         &ui,
         appearance.clone(),
@@ -291,7 +448,14 @@ fn show_window(
         editor_ui.clone(),
     );
     let lifecycle_ui = lifecycle.clone().map(|mode| lifecycle::Ui::new(&ui, mode));
+    let window_active = Rc::new(Cell::new(false));
+    let view_factory = ViewFactory {
+        appearance: appearance.clone(),
+        menu_queue: menu_queue.clone(),
+        window_active: window_active.clone(),
+    };
     let keyboard: KeyHandler = {
+        let factory = view_factory.clone();
         let shell = shell_ui.clone();
         let manager = manager_ui.clone();
         let mode = lifecycle_ui.clone();
@@ -330,12 +494,9 @@ fn show_window(
             if ui.get_editor_open() || ui.get_group_open() || ui.get_context_open() {
                 return false;
             }
-            let focused = !ui.get_workspace_controls_focused()
-                && list
-                    .borrow()
-                    .get(ui.get_active_tab() as usize)
-                    .and_then(|t| t.binding.clone())
-                    .is_some_and(|b| b.borrow().is_focused());
+            let focused = factory
+                .active(ui, &list, true)
+                .is_some_and(|b| b.borrow().is_focused());
             if history.key(ui, code, m, repeat, composing, focused) {
                 return true;
             }
@@ -380,23 +541,11 @@ fn show_window(
     });
     let list = tabs.clone();
     let weak = ui.as_weak();
+    let factory = view_factory.clone();
     let active_binding = move || {
         let ui = weak.upgrade()?;
-        if (ui.get_light_blocking() || ui.get_shell_confirm_open())
-            || ui.get_settings_open()
-            || (ui.get_editor_open() || ui.get_group_open())
-            || (ui.get_context_open() || ui.get_work_menu_open() || ui.get_history_open())
-            || ui.get_workspace_controls_focused()
-        {
-            return None;
-        }
-        let index = ui.get_active_tab();
-        list.borrow()
-            .get(index as usize)
-            .and_then(|tab| tab.binding.clone())
+        factory.active(&ui, &list, true)
     };
-    #[cfg(feature = "sdk-next")]
-    let window_active = Rc::new(Cell::new(false));
     #[cfg(feature = "sdk-next")]
     {
         let active = window_active.clone();
@@ -481,25 +630,22 @@ fn show_window(
     let list = tabs.clone();
     let weak = ui.as_weak();
     let menu = work_menu.clone();
+    let factory = view_factory.clone();
     ui.on_pointer(move |index, x, y, event| {
-        if weak.upgrade().is_none_or(|ui| {
-            (ui.get_light_blocking() || ui.get_shell_confirm_open())
-                || (ui.get_editor_open() || ui.get_group_open())
-                || ui.get_context_open()
-                || ui.get_history_open()
-                || ui.get_work_menu_open()
-                || ui.get_settings_open()
-        }) {
-            return;
-        }
-        let target = list
-            .borrow()
-            .get(index as usize)
-            .map(|tab| (tab.terminal.id().to_string(), tab.binding.clone()));
-        let Some((id, binding)) = target else {
+        let Some(ui) = weak.upgrade() else {
             return;
         };
-        if let Some(binding) = binding {
+        if !surface_input_allowed(&ui, index) {
+            return;
+        }
+        let id = list
+            .borrow()
+            .get(index as usize)
+            .map(|tab| tab.terminal.id().to_string());
+        let Some(id) = id else {
+            return;
+        };
+        if let Some(binding) = factory.active(&ui, &list, false) {
             let button = match event.button {
                 PB::Left => Button::Left,
                 PB::Right => Button::Right,
@@ -515,35 +661,38 @@ fn show_window(
                 .borrow_mut()
                 .pointer(x, y, action, button, modifiers(event.modifiers));
         } else if event.button == PB::Right && event.kind == PK::Up {
-            if let Some(ui) = weak.upgrade() {
-                menu.empty_content(
-                    &ui,
-                    &id,
-                    ui.get_terminal_origin_x() + x,
-                    ui.get_terminal_origin_y() + y,
-                );
-            }
+            menu.empty_content(
+                &ui,
+                &id,
+                ui.get_terminal_origin_x() + x,
+                ui.get_terminal_origin_y() + y,
+            );
         }
     });
     let list = tabs.clone();
     let weak = ui.as_weak();
+    let factory = view_factory.clone();
     ui.on_motion(move |index, x, y| {
-        if weak.upgrade().is_none_or(|ui| {
-            (ui.get_light_blocking() || ui.get_shell_confirm_open())
-                || (ui.get_editor_open() || ui.get_group_open())
-                || ui.get_context_open()
-                || ui.get_history_open()
-                || ui.get_work_menu_open()
-                || ui.get_settings_open()
-        }) {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if !surface_input_allowed(&ui, index) {
             return;
         }
-        if let Some(binding) = list
-            .borrow()
-            .get(index as usize)
-            .and_then(|tab| tab.binding.as_ref())
-        {
-            binding.borrow_mut().motion(x, y);
+        let binding = {
+            let mut tabs = list.borrow_mut();
+            let Some(tab) = tabs.get_mut(index as usize) else {
+                return;
+            };
+            factory.ensure(tab, &ui);
+            tab.binding.clone()
+        };
+        if let Some(binding) = binding {
+            let mut view = binding.borrow_mut();
+            // Motion may be the first event after selection; reattach without
+            // fitting on every mouse move. The presentation path owns regular fit.
+            view.set_attached(true);
+            view.motion(x, y);
         }
     });
     let list = tabs.clone();
@@ -552,24 +701,18 @@ fn show_window(
     let mut wheel = fstty_core::font_input::Wheel::new(60.);
     let mut wheel_terminal = None;
     let mut wheel_revision = 0;
+    let factory = view_factory.clone();
     ui.on_wheel(move |index, x, y, delta, m| {
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        if (ui.get_light_blocking() || ui.get_shell_confirm_open())
-            || ui.get_settings_open()
-            || (ui.get_editor_open() || ui.get_group_open())
-            || ui.get_context_open()
-            || ui.get_history_open()
-            || ui.get_work_menu_open()
-            || index != ui.get_active_tab()
-        {
+        if !surface_input_allowed(&ui, index) {
             return;
         }
-        let target = list.borrow().get(index as usize).and_then(|tab| {
-            tab.binding
-                .clone()
-                .map(|binding| (tab.terminal.id(), binding))
+        let target = factory.active(&ui, &list, false).and_then(|binding| {
+            list.borrow()
+                .get(index as usize)
+                .map(|tab| (tab.terminal.id(), binding))
         });
         if let Some((id, binding)) = target {
             let current_shortcuts = shortcuts.status();
@@ -605,18 +748,15 @@ fn show_window(
     });
     let list = tabs.clone();
     let weak = ui.as_weak();
+    let factory = view_factory.clone();
     ui.on_scroll_to(move |index, value| {
-        if weak
-            .upgrade()
-            .is_none_or(|ui| ui.get_light_blocking() || ui.get_shell_confirm_open())
-        {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if !surface_input_allowed(&ui, index) {
             return;
         }
-        if let Some(binding) = list
-            .borrow()
-            .get(index as usize)
-            .and_then(|tab| tab.binding.as_ref())
-        {
+        if let Some(binding) = factory.active(&ui, &list, false) {
             binding.borrow_mut().scroll_to(value);
         }
     });
@@ -628,16 +768,25 @@ fn show_window(
     let mut settings_was_open = false;
     let close_settings = settings_ui.clone();
     let mut previous_appearance: Option<(fstty_core::appearance::Appearance, bool)> = None;
+    let mut appearance_settled: Option<std::time::Instant> = None;
     let probe_choices = choices.clone();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         let Some(ui) = weak.upgrade() else {
             return;
         };
+        #[cfg(feature = "sdk-next")]
+        let frame_started = soak.as_ref().map(|_| std::time::Instant::now());
+        #[cfg(feature = "sdk-next")]
+        let mut frame_trace = soak
+            .as_ref()
+            .zip(frame_started)
+            .map(|(p, start)| p.begin_ui_frame(start, window_active.get()));
+        #[cfg(feature = "sdk-next")]
+        let mut fit_elapsed = Duration::ZERO;
+        #[cfg(feature = "sdk-next")]
+        let mut refresh_elapsed = Duration::ZERO;
         if let Some(mode) = &lifecycle_ui {
             mode.sync(&ui);
-        }
-        if let (Some(probe), Some(mode)) = (&lightweight, &lifecycle_ui) {
-            probe.visible(&ui, mode, &views, &keyboard);
         }
         manager_ui.sync(&ui);
         window_prefs.observe(&ui, false);
@@ -670,7 +819,7 @@ fn show_window(
             probe.tick(&ui, &editor_ui, &list_ui);
         }
         if let Some(probe) = &menu_probe {
-            probe.tick(&ui, &work_menu, &views);
+            probe.tick(&ui, &work_menu, &views, &menu_queue);
         }
         if let Some(probe) = &history_probe {
             probe.tick(&ui, &history_ui, &views);
@@ -700,6 +849,11 @@ fn show_window(
             appearance::apply(&ui, current.value, dark);
             ui.set_app_font_family(appearance.font_family(current.value.font).into());
         }
+        // End controls/appearance region; following region reconciles and refreshes views.
+        #[cfg(feature = "sdk-next")]
+        if let Some(trace) = frame_trace.as_mut() {
+            trace.checkpoint();
+        }
         let live = live_workspace.terminals();
         let selected = views
             .borrow()
@@ -727,7 +881,11 @@ fn show_window(
                         TerminalPane {
                             key: terminal.id().to_string().into(),
                             title: terminal.snapshot().title.into(),
-                            ..Default::default()
+                            ..session_identity::pane(
+                                &terminal,
+                                &terminal.snapshot(),
+                                ui.get_settings_english(),
+                            )
                         },
                     );
                     views.borrow_mut()[index] = TabView::new(terminal);
@@ -750,6 +908,7 @@ fn show_window(
         let mut tabs = views.borrow_mut();
         let active = ui.get_active_tab();
         if !(0..tabs.len() as i32).contains(&active) {
+            ui.set_status("".into());
             ui.set_terminal_directory("".into());
             ui.set_previous_directory("".into());
         }
@@ -763,100 +922,42 @@ fn show_window(
         let active_changed = selected_id != previous;
         previous = selected_id;
         for (index, tab) in tabs.iter_mut().enumerate() {
-            let mut snapshot = tab.terminal.snapshot();
-            if ui.get_settings_english()
-                && snapshot.issue.as_deref() == Some(runtime::HISTORY_BUDGET_NOTICE)
-            {
-                snapshot.issue =
-                    Some("Terminal history was trimmed to fit the memory budget".into());
-            }
-            let mut created = false;
-            if tab.binding.is_none() {
-                if let Some(screen) = tab.terminal.screen() {
-                    let terminal = tab.terminal.clone();
-                    let weak = ui.as_weak();
-                    let context_requests = menu_queue.clone();
-                    let binding = Rc::new(RefCell::new(TerminalBinding::attach(
-                        screen,
-                        move |action| {
-                            let result = match action {
-                                Action::Write(bytes) => {
-                                    terminal.try_input(TerminalInput::Write(bytes))
-                                }
-                                Action::Resize(size) => {
-                                    terminal.try_input(TerminalInput::Resize(size))
-                                }
-                                Action::ContextMenu(x, y) => {
-                                    if let Some(screen) = terminal.screen() {
-                                        let epoch = screen.lock().unwrap().view_epoch();
-                                        *context_requests.borrow_mut() =
-                                            Some(workspace_menu::Context {
-                                                terminal: terminal.clone(),
-                                                generation: terminal.generation(),
-                                                epoch,
-                                                x,
-                                                y,
-                                            });
-                                    }
-                                    Ok(())
-                                }
-                                Action::Error(error) => Err(io::Error::other(error)),
-                                _ => Ok(()),
-                            };
-                            if let Err(error) = result {
-                                terminal.report_issue(Some(error.to_string()));
-                                if let Some(ui) = weak.upgrade() {
-                                    ui.set_status(error.to_string().into());
-                                }
-                            }
-                        },
-                    )));
-
-                    binding.borrow_mut().wheel_shortcuts.clear();
-                    #[cfg(feature = "sdk-next")]
-                    binding.borrow_mut().shortcuts.retain(|(_, _, a)| {
-                        !matches!(
-                            a,
-                            slint_term::Shortcut::History
-                                | slint_term::Shortcut::HistorySearch
-                                | slint_term::Shortcut::Copy
-                                | slint_term::Shortcut::Paste
-                        )
-                    });
-                    #[cfg(feature = "sdk-next")]
-                    binding.borrow_mut().window_focus(window_active.get());
-                    tab.binding = Some(binding);
-                    created = true;
+            let snapshot = tab.terminal.snapshot();
+            // Metadata refresh does not allocate a view or open a dormant connection.
+            let identity =
+                session_identity::pane(&tab.terminal, &snapshot, ui.get_settings_english());
+            if let Some(mut pane) = models.row_data(index) {
+                if pane.title != identity.title
+                    || pane.kind != identity.kind
+                    || pane.administrator != identity.administrator
+                    || pane.status != identity.status
+                    || pane.status_label != identity.status_label
+                {
+                    pane.title = identity.title.clone();
+                    pane.kind = identity.kind;
+                    pane.administrator = identity.administrator;
+                    pane.status = identity.status;
+                    pane.status_label = identity.status_label.clone();
+                    models.set_row_data(index, pane);
                 }
             }
             let selected = active == index as i32;
+            let presented = selected && !ui.get_settings_open();
+            #[cfg(feature = "sdk-next")]
+            let ensure_started = if presented {
+                frame_started.map(|_| std::time::Instant::now())
+            } else {
+                None
+            };
+            let created = presented && view_factory.ensure(tab, &ui);
+            #[cfg(feature = "sdk-next")]
+            if let (Some(trace), Some(start)) = (frame_trace.as_mut(), ensure_started) {
+                trace.view_ensured(index, start.elapsed(), created);
+            }
             if selected {
-                let status = match &snapshot.phase {
-                    Phase::Restored => if ui.get_settings_english() {
-                        "Restored tab — connect to start"
-                    } else {
-                        "标签已恢复，点击连接后启动"
-                    }
-                    .into(),
-                    Phase::Opening => "正在连接".to_string(),
-                    Phase::Running => snapshot.issue.clone().unwrap_or_else(|| {
-                        remote_shell::message(snapshot.remote_shell, ui.get_settings_english())
-                            .into()
-                    }),
-                    Phase::Exited(code) => format!("已退出 {code:?}"),
-                    Phase::Closed => "已关闭".into(),
-                    Phase::Failed(error) => error.clone(),
-                };
-                let status = if let Some(issue) = snapshot.issue {
-                    if status.contains(&issue) {
-                        status
-                    } else {
-                        format!("{status} · {issue}")
-                    }
-                } else {
-                    status
-                };
-                ui.set_status(status.into());
+                ui.set_status(
+                    session_identity::status_text(&snapshot, ui.get_settings_english()).into(),
+                );
                 ui.set_terminal_directory(snapshot.directory.unwrap_or_default().into());
                 ui.set_previous_directory(snapshot.previous_directory.unwrap_or_default().into());
             }
@@ -864,7 +965,6 @@ fn show_window(
                 continue;
             };
             let mut view = binding.borrow_mut();
-            let presented = selected && !ui.get_settings_open();
             view.set_attached(presented);
             if created || font_changed {
                 view.set_font(
@@ -890,7 +990,14 @@ fn show_window(
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
                         if selected {
-                            ui.set_status("剪贴板请求已过期".into());
+                            ui.set_status(
+                                if ui.get_settings_english() {
+                                    "Clipboard request expired"
+                                } else {
+                                    "剪贴板请求已过期"
+                                }
+                                .into(),
+                            );
                         }
                     }
                     Err(_) => break,
@@ -900,13 +1007,25 @@ fn show_window(
                 if active_changed || created || resumed {
                     view.focus(!ui.get_workspace_controls_focused());
                 }
+                #[cfg(feature = "sdk-next")]
+                let fit_started = frame_started.map(|_| std::time::Instant::now());
                 view.fit(
                     ui.get_terminal_width(),
                     ui.get_terminal_height(),
                     ui.window().scale_factor(),
                 );
+                #[cfg(feature = "sdk-next")]
+                if let Some(started) = fit_started {
+                    fit_elapsed += started.elapsed();
+                }
+                #[cfg(feature = "sdk-next")]
+                let refresh_started = frame_started.map(|_| std::time::Instant::now());
                 view.refresh();
-                if let Some(probe) = &probe {
+                #[cfg(feature = "sdk-next")]
+                if let Some(started) = refresh_started {
+                    refresh_elapsed += started.elapsed();
+                }
+                if probe.is_some() {
                     assert_eq!(view.font_size(), current.value.size as f32);
                     assert_eq!(
                         ui.get_controls_dark(),
@@ -925,12 +1044,12 @@ fn show_window(
                         ui.get_content_text_color(),
                         appearance::color(appearance::terminal(current.value, dark).foreground)
                     );
-                    probe.displayed.send_replace(Some(current.value));
                 }
                 let (width, height) = view.cell_size();
                 let (history, offset) = view.history();
                 let (col, row) = view.cursor_position();
-                models.set_row_data(
+                let published = pane_model::publish(
+                    models.as_ref(),
                     index,
                     TerminalPane {
                         key: tab.terminal.id().to_string().into(),
@@ -943,8 +1062,18 @@ fn show_window(
                         col,
                         row,
                         preedit: view.preedit.clone().into(),
+                        kind: identity.kind,
+                        administrator: identity.administrator,
+                        status: identity.status,
+                        status_label: identity.status_label,
                     },
                 );
+                #[cfg(feature = "sdk-next")]
+                if let Some(probe) = &soak {
+                    probe.record_pane_publication(published);
+                }
+                #[cfg(not(feature = "sdk-next"))]
+                let _ = published;
                 position_ime(
                     ui.window(),
                     &view,
@@ -954,9 +1083,54 @@ fn show_window(
         }
         // Release view mutations before invoking application callbacks (which may select/focus tabs).
         drop(tabs);
+        #[cfg(feature = "sdk-next")]
+        if let (Some(probe), Some(started)) = (&soak, frame_started) {
+            probe.record_ui_frame(started, fit_elapsed, refresh_elapsed);
+        }
+        #[cfg(feature = "sdk-next")]
+        if let Some(trace) = frame_trace.as_mut() {
+            trace.workspace_finished(fit_elapsed, refresh_elapsed);
+        }
         shell_ui.sync(&ui);
         #[cfg(feature = "sdk-next")]
+        if let Some(trace) = frame_trace.as_mut() {
+            trace.checkpoint();
+        }
+        // Inspect/capture the current frame only after fit, refresh and model updates.
+        if let Some(probe) = &probe {
+            if changed {
+                appearance_settled = Some(std::time::Instant::now());
+            }
+            // Acceptance only: sample after standard-widget palette animations settle.
+            if appearance_settled.is_some_and(|since| since.elapsed() >= Duration::from_millis(250))
+            {
+                if let Some(directory) = std::env::var_os("FSTTY_NATIVE_CAPTURE_DIR") {
+                    let path = PathBuf::from(directory).join(format!(
+                        "appearance-{}-{:?}-{}-{:?}",
+                        ui.get_appearance_kind(),
+                        current.value.font,
+                        current.value.size,
+                        current.value.colors,
+                    ));
+                    application_probe::capture(&ui, &path);
+                }
+                probe.displayed.send_replace(Some(current.value));
+                appearance_settled = None;
+            }
+        }
+        if let (Some(probe), Some(mode)) = (&lightweight, &lifecycle_ui) {
+            probe.visible(&ui, mode, &views, &keyboard);
+        }
+        #[cfg(feature = "sdk-next")]
         if let Some(p) = &budget {
+            p.tick(&ui, &views);
+        }
+        #[cfg(feature = "sdk-next")]
+        if let Some(p) = &soak {
+            p.tick(&ui, &views);
+        }
+        #[cfg(feature = "sdk-next")]
+        if let Some(p) = &ssh {
             p.tick(&ui, &views);
         }
         #[cfg(feature = "sdk-next")]
@@ -1001,7 +1175,15 @@ fn show_window(
                 ui.set_status(issue.into());
             }
         }
+        // End acceptance/probe region. Drop records the remaining preference/status work.
+        #[cfg(feature = "sdk-next")]
+        if let Some(trace) = frame_trace.as_mut() {
+            trace.checkpoint();
+        }
         layout_prefs.observe(&ui, &live_workspace, false);
+        if let Some(probe) = &tab_strip {
+            probe.tick(&ui, &live_workspace, &keyboard);
+        }
         if let Some(probe) = &layout_probe {
             probe.tick(&ui, &probe_choices, &live_workspace);
         }
@@ -1100,6 +1282,8 @@ async fn smoke_local(workspace: &Workspace) -> io::Result<()> {
     Ok(())
 }
 
+mod runtime_probe;
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args
@@ -1109,19 +1293,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fstty_backend::run_local_terminal_host(&args[2..]).map_err(io::Error::other)?;
         return Ok(());
     }
+    runtime_probe::configure(&args)?;
     let directory = args
         .windows(2)
         .find(|pair| pair[0] == "--data-dir")
         .map(|pair| PathBuf::from(&pair[1]))
         .ok_or("--data-dir must name an isolated acceptance directory")?;
     if args.iter().any(|argument| {
-        argument == "--smoke-settings-en"
+        argument == "--smoke-tabs-en"
+            || argument == "--smoke-settings-en"
             || argument == "--smoke-list-en"
             || argument == "--smoke-editor-en"
             || argument == "--smoke-groups-en"
             || argument == "--smoke-form-en"
             || argument == "--smoke-menus-en"
             || argument == "--smoke-history-en"
+            || argument == "--smoke-history-cmd-en"
             || argument == "--smoke-application-en"
             || argument == "--smoke-lightweight-en"
             || argument == "--smoke-management-en"
@@ -1129,6 +1316,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             || argument == "--smoke-workspace-load-en"
             || argument == "--smoke-shell-manual-en"
             || argument == "--smoke-budget-en"
+            || argument == "--smoke-ssh-en"
+            || argument == "--smoke-ssh-lightweight-en"
     }) {
         fstty_core::settings_service::SettingsService::load(&directory)
             .set_language(fstty_core::models::Language::EnUs)?;
@@ -1160,10 +1349,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .any(|a| a == "--smoke-form" || a == "--smoke-form-en")
         {
             Some(form_probe::fixture())
-        } else if args
-            .iter()
-            .any(|a| a == "--smoke-history" || a == "--smoke-history-en")
-        {
+        } else if args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--smoke-history"
+                    | "--smoke-history-en"
+                    | "--smoke-history-cmd"
+                    | "--smoke-history-cmd-en"
+            )
+        }) {
             Some(history_probe::platform())
         } else if args
             .iter()
@@ -1250,10 +1444,15 @@ fn desktop(
     {
         return application_probe::run(executor, host, workspace, choices, appearance, shortcuts);
     }
-    if args
-        .iter()
-        .any(|a| a == "--smoke-history" || a == "--smoke-history-en")
-    {
+    if args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--smoke-history"
+                | "--smoke-history-en"
+                | "--smoke-history-cmd"
+                | "--smoke-history-cmd-en"
+        )
+    }) {
         return history_probe::run(
             executor,
             host,
@@ -1308,11 +1507,29 @@ fn desktop(
         return settings_probe::run(executor, host, workspace, choices, appearance, shortcuts);
     }
     #[cfg(feature = "sdk-next")]
+    if args.iter().any(|argument| argument == "--smoke-soak") {
+        return soak_probe::run(executor, host, appearance, shortcuts);
+    }
+    #[cfg(feature = "sdk-next")]
     if args
         .iter()
         .any(|argument| argument == "--smoke-budget" || argument == "--smoke-budget-en")
     {
         return budget_probe::run(executor, host, appearance, shortcuts);
+    }
+    #[cfg(feature = "sdk-next")]
+    if args
+        .iter()
+        .any(|argument| argument == "--smoke-ssh" || argument == "--smoke-ssh-en")
+    {
+        return ssh_probe::run(executor, host, appearance, shortcuts);
+    }
+    #[cfg(feature = "sdk-next")]
+    if args
+        .iter()
+        .any(|a| a == "--smoke-ssh-lightweight" || a == "--smoke-ssh-lightweight-en")
+    {
+        return ssh_light_probe::run(executor, host, appearance, shortcuts);
     }
     #[cfg(feature = "sdk-next")]
     if args.iter().any(|argument| argument == "--smoke-input") {
@@ -1328,6 +1545,12 @@ fn desktop(
     #[cfg(feature = "sdk-next")]
     if args.iter().any(|argument| argument == "--smoke-shell") {
         return executor.block_on(shell_probe::run(host, executor.handle().clone()));
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-tabs" || a == "--smoke-tabs-en")
+    {
+        return tab_strip_probe::run(executor, workspace, choices, appearance, shortcuts);
     }
     if args.iter().any(|argument| argument == "--smoke-appearance") {
         return smoke_appearance(executor, host, workspace, choices, appearance, shortcuts);
@@ -1513,7 +1736,8 @@ fn smoke_appearance(
     let scenario = executor.spawn(async move {
         let result = async {
             let mut displayed = signal.displayed.subscribe();
-            for (index, theme) in [
+            use fstty_core::models::FontFamilyPreference as F;
+            let themes = [
                 T::System,
                 T::Light,
                 T::Dark,
@@ -1522,19 +1746,35 @@ fn smoke_appearance(
                 T::Lavender,
                 T::IridescentGlass,
                 T::IceGlass,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ];
+            let fonts = [
+                F::Default,
+                F::JetBrainsMono,
+                F::CascadiaMono,
+                F::CascadiaCode,
+                F::Consolas,
+                F::CourierNew,
+                F::LucidaConsole,
+                F::FiraCode,
+                F::SourceCodePro,
+            ];
+            let cases = themes
+                .into_iter()
+                .enumerate()
+                .map(|(index, theme)| {
+                    (
+                        theme,
+                        if index % 2 == 0 {
+                            F::Default
+                        } else {
+                            F::JetBrainsMono
+                        },
+                    )
+                })
+                .chain(fonts.into_iter().map(|font| (T::Light, font)));
+            for (index, (theme, font)) in cases.enumerate() {
                 controller.change(Change::Theme(theme), false)?;
-                controller.change(
-                    Change::Font(if index % 2 == 0 {
-                        fstty_core::models::FontFamilyPreference::Default
-                    } else {
-                        fstty_core::models::FontFamilyPreference::JetBrainsMono
-                    }),
-                    false,
-                )?;
+                controller.change(Change::Font(font), false)?;
                 controller.change(Change::Size(13 + (index % 3) as u8), false)?;
                 controller.change(
                     Change::Colors(if index % 2 == 0 { C::Default } else { C::Nord }),
@@ -1585,7 +1825,7 @@ fn smoke_appearance(
         Appearance::from(&host.settings()?),
         appearance.controller.status().value
     );
-    println!("appearance: eight themes, global font, size and manual ANSI live updates, saved settings and unchanged session passed");
+    println!("appearance: eight themes, nine font presets, size and manual ANSI live updates, saved settings and unchanged session passed");
     Ok(())
 }
 fn main() {

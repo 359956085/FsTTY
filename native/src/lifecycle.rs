@@ -406,7 +406,7 @@ impl Runtime {
     }
     pub fn wait_detached(
         &self,
-        probe: Option<crate::lifecycle_probe::Probe>,
+        probe: Option<Rc<dyn crate::lifecycle_probe::Observer>>,
     ) -> Result<(), slint::PlatformError> {
         let timer = slint::Timer::default();
         let this = self.clone();
@@ -561,7 +561,7 @@ pub fn run_windows(
     appearance: appearance::Runtime,
     shortcuts: fstty_core::shortcuts::Controller,
     mode: Runtime,
-    probe: Option<crate::lifecycle_probe::Probe>,
+    probe: Option<Rc<dyn crate::lifecycle_probe::Observer>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match mode.phase() {

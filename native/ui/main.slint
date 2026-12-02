@@ -1,8 +1,10 @@
+import {Icons, IconButton} from "icons.slint";
 import {HistoryConfirmation} from "history-settings.slint";
 import {LightweightDialog} from "lightweight-dialog.slint";
 import {HistoryPanel,HistoryRow} from "history.slint";
 export {HistoryRow} from "history.slint";
-import {WorkspaceTab} from "workspace-tab.slint";
+import {TerminalPane} from "workspace-tab.slint";
+import {TabStrip} from "tab-strip.slint";
 import {WorkspaceMenu,WorkMenuItem} from "workspace-menu.slint";
 export {WorkMenuItem} from "workspace-menu.slint";
 import { GroupDialog } from "group-dialog.slint";
@@ -14,10 +16,7 @@ export {ShortcutItem} from "settings.slint";
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette } from "std-widgets.slint";
 import { TerminalView } from "@slint-term/terminal.slint";
 
-export struct TerminalPane {
-    key: string, title: string, bands: [image], line-height: float, cell-width: float,
-    history: int, offset: int, col: int, row: int, preedit: string,
-}
+export {TerminalPane, TerminalKind, TabStatus} from "workspace-tab.slint";
 
 export component NativeWindow inherits Window {
     in property<bool> light-open;in property<bool> light-blocking;in property<bool> light-enabled;in-out property<bool> light-skip;in property<string> mode-error;
@@ -100,11 +99,21 @@ export component NativeWindow inherits Window {
     out property<bool> sidebar-controls-focused:sidebar-toggle.has-focus||sidebar-settings.has-focus||sidebar-resize.has-focus||connect-restored.has-focus;
     in property <[TerminalPane]> panes;
     in-out property <int> active-tab: -1;
+    out property<length> new-tab-right:new-terminal.absolute-position.x+new-terminal.width;
+    out property<length> tab-view-width:tab-strip.view-width;
+    out property<length> tab-item-width:tab-strip.item-width;
+    out property<length> tab-stride:tab-strip.item-width+8px;
+    out property<length> tab-offset:tab-strip.offset;
+    out property<length> tab-content-width:tab-strip.content-width;
+    public function scroll-tabs(delta:float){tab-strip.scroll(delta*1px);}
+
     in property<bool> shell-integration-enabled;in-out property<bool> shell-confirm-open;in property<string> shell-confirm-message;
     callback shell-integration-open();callback shell-integration-confirm(bool);
     public function focus-shell-confirmation(){shell-confirmation.focus-default();}public function shell-confirm-next(back:bool){shell-confirmation.next(back);}out property<int> shell-confirm-focused:shell-confirmation.focused;
     public function focus-shell-button(){shell-integration-button.focus();}
     in-out property <string> status;
+    in property<string> app-notice-text;callback app-notice(string);
+    out property<string> status-message:root.mode-error!="" ? root.mode-error : root.app-notice-text!="" ? root.app-notice-text : root.status;
     in property<string> terminal-directory;in property<string> previous-directory;
     in-out property<string> tab-focus-key;property<string> tab-focus-request;property<int> tab-focus-serial;
     callback select-tab(string);callback close-tab(string);callback tab-context(string,float,float);callback tab-navigate(string,int);
@@ -145,13 +154,13 @@ export component NativeWindow inherits Window {
             spacing: 0px; padding: 0px;
             HorizontalBox {
                 height: 40px;
-                sidebar-toggle:=Button{width:32px;text:root.left-collapsed ? "›" : "‹";accessible-label:root.settings-english ? (root.left-collapsed ? "Show terminal list" : "Hide terminal list") : (root.left-collapsed ? "展开终端列表" : "收起终端列表");clicked=>{root.left-collapsed=!root.left-collapsed;}}
+                sidebar-toggle:=IconButton{width:32px;symbol:root.left-collapsed ? Icons.chevron-right : Icons.chevron-left;accessible-label:root.settings-english ? (root.left-collapsed ? "Show terminal list" : "Hide terminal list") : (root.left-collapsed ? "展开终端列表" : "收起终端列表");clicked=>{root.left-collapsed=!root.left-collapsed;}}
                 sidebar-settings:=Button{visible:root.left-collapsed;width:root.left-collapsed ? 100px : 0px;text:root.settings-english ? "Settings" : "设置";clicked=>{root.settings-toggle(true);}}
                 tab-focus-keeper:=FocusScope{width:1px;height:1px;}
-                for pane[i] in root.panes:WorkspaceTab{id:pane.key;title:pane.title;selected:root.active-tab==i;english:root.settings-english;accent:root.accent-color;text-color:root.content-text-color;focus-request:root.tab-focus-request;focus-serial:root.tab-focus-serial;
-                    choose=>{root.select-tab(pane.key);}close=>{root.close-tab(pane.key);}context(x,y)=>{root.tab-context(pane.key,x,y);}navigate(direction)=>{root.tab-navigate(pane.key,direction);}focused(value)=>{if value{root.tab-focus-key=pane.key;}else if root.tab-focus-key==pane.key{root.tab-focus-key="";}}
+                tab-strip:=TabStrip{panes:root.panes;active:root.active-tab;english:root.settings-english;accent:root.accent-color;text-color:root.content-text-color;focus-request:root.tab-focus-request;focus-serial:root.tab-focus-serial;
+                    choose(id)=>{root.select-tab(id);}close(id)=>{root.close-tab(id);}context(id,x,y)=>{root.tab-context(id,x,y);}navigate(id,direction)=>{root.tab-navigate(id,direction);}focused(id,value)=>{if value{root.tab-focus-key=id;}else if root.tab-focus-key==id{root.tab-focus-key="";}}
                 }
-                new-terminal:=Button{width:32px;text:"+";accessible-label:root.settings-english ? "New terminal" : "新建终端";clicked=>{root.session-new();}}
+                new-terminal:=IconButton{width:32px;symbol:Icons.plus;accessible-label:root.settings-english ? "New terminal" : "新建终端";clicked=>{root.session-new();}}
                 Rectangle { horizontal-stretch: 1; }
             }
             terminal-stage:=Rectangle {
@@ -175,7 +184,7 @@ export component NativeWindow inherits Window {
                     focus-changed(focused) => { root.focus-pane(i,focused); }
                 }
             }
-            HorizontalBox {height:32px;padding:0px;padding-right:8px;spacing:6px;Button{text:root.settings-english ? "History" : "历史";enabled:root.history-enabled;clicked=>{root.history-toggle();}}shell-integration-button:=Button{visible:root.shell-integration-enabled;enabled:root.shell-integration-enabled;text:root.settings-english ? "Shell integration" : "启用 Shell 集成";clicked=>{root.shell-integration-open();}}Text {text: root.mode-error!="" ? root.mode-error : root.status; color: root.content-text-color; overflow: elide;horizontal-stretch:1;}Text{visible:root.terminal-directory!="";width:root.terminal-directory=="" ? 0px : min(root.width * 0.3,max(0px,root.width - (root.left-collapsed ? 0px : (root.left-width+6)*1px) - (root.shell-integration-enabled ? 360px : 160px)));text:(root.settings-english ? "Directory: " : "目录：")+root.terminal-directory;horizontal-alignment:right;color:root.content-text-color;overflow:elide;} }
+            HorizontalBox {height:32px;padding:0px;padding-right:8px;spacing:6px;Button{text:root.settings-english ? "History" : "历史";enabled:root.history-enabled;clicked=>{root.history-toggle();}}shell-integration-button:=Button{visible:root.shell-integration-enabled;enabled:root.shell-integration-enabled;text:root.settings-english ? "Shell integration" : "启用 Shell 集成";clicked=>{root.shell-integration-open();}}Text {text: root.status-message; color: root.content-text-color; overflow: elide;horizontal-stretch:1;}Text{visible:root.terminal-directory!="";width:root.terminal-directory=="" ? 0px : min(root.width * 0.3,max(0px,root.width - (root.left-collapsed ? 0px : (root.left-width+6)*1px) - (root.shell-integration-enabled ? 360px : 160px)));text:(root.settings-english ? "Directory: " : "目录：")+root.terminal-directory;horizontal-alignment:right;color:root.content-text-color;overflow:elide;} }
         }
     }
     }

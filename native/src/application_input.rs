@@ -44,12 +44,7 @@ impl Ui {
         if !repeat {
             self.reset();
         }
-        let blocked = ui.get_settings_open()
-            || ui.get_editor_open()
-            || ui.get_group_open()
-            || ui.get_context_open()
-            || ui.get_work_menu_open()
-            || ui.get_history_open();
+        let blocked = crate::input_state::blocked(ui, crate::input_state::Owner::Terminal);
         if blocked || ui.get_workspace_text_editing() || composing {
             return false;
         }

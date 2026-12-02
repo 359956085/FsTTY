@@ -308,6 +308,13 @@ impl Ui {
                 collapsed: row.collapsed,
                 favorite: row.favorite,
                 count: row.count as i32,
+                kind: crate::session_identity::catalogue_kind(
+                    self.runtime
+                        .catalogue
+                        .borrow()
+                        .target(&row.key, &state.rows)
+                        .as_ref(),
+                ),
             };
             if self
                 .model

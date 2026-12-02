@@ -1,6 +1,15 @@
+export enum TerminalKind { ssh, cmd, powershell, git-bash }
+export enum TabStatus { idle, opening, running, exited, failed }
+export struct TerminalPane {
+    key: string, title: string, kind: TerminalKind, administrator: bool, status: TabStatus, status-label: string, bands: [image], line-height: float, cell-width: float,
+    history: int, offset: int, col: int, row: int, preedit: string,
+}
+import {Icons, IconButton} from "icons.slint";
 import {HorizontalBox,Button} from "std-widgets.slint";
 export component WorkspaceTab inherits Rectangle {
     in property<string> id;in property<string> title;in property<bool> selected;in property<bool> english;in property<color> accent;in property<color> text-color;
+    in property<TerminalKind> kind;in property<bool> administrator;in property<TabStatus> status;in property<string> status-label;
+    accessible-role:tab;accessible-label:root.title;accessible-description:root.status-label;
     in property<string> focus-request;in property<int> focus-serial;
     callback choose();callback close();callback context(float,float);callback navigate(int);callback focused(bool);
     changed focus-serial=>{if root.focus-request==root.id{scope.focus();}}
@@ -9,9 +18,12 @@ export component WorkspaceTab inherits Rectangle {
     scope:=FocusScope{width:1px;height:1px;changed has-focus=>{root.focused(self.has-focus);}
         key-pressed(e)=>{if e.text==Key.Menu||(e.text==Key.F10&&e.modifiers.shift){root.context(root.absolute-position.x/1px,(root.absolute-position.y+root.height)/1px);return accept;}if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}if e.text==Key.LeftArrow{root.navigate(-1);return accept;}if e.text==Key.RightArrow{root.navigate(1);return accept;}if e.text==Key.Home{root.navigate(-2);return accept;}if e.text==Key.End{root.navigate(2);return accept;}if e.text==Key.Return||e.text==" "{root.choose();return accept;}return reject;}
     }
-    Text{x:10px;width:parent.width - 42px;height:parent.height;text:root.title;color:root.text-color;vertical-alignment:center;overflow:elide;}
+    Image{x:8px;y:(parent.height - 16px)/2;width:16px;height:16px;
+        source:root.kind!=TerminalKind.ssh && root.administrator ? (root.status==TabStatus.running ? Icons.administrator : Icons.administrator-idle) : Icons.status-dot;
+        colorize:root.status==TabStatus.running ? #16a34a : root.status==TabStatus.failed ? #dc2626 : root.status==TabStatus.opening ? #b7791f : root.text-color.with-alpha(0.58);accessible-role:none;}
+    Text{x:30px;width:max(0px,parent.width - 62px);height:parent.height;text:root.title;color:root.text-color;vertical-alignment:center;overflow:elide;}
     TouchArea{width:parent.width - 30px;clicked=>{scope.focus();root.choose();}pointer-event(e)=>{if e.kind==PointerEventKind.up&&e.button==PointerEventButton.right{root.context((self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}}}
-    close-button:=Button{x:parent.width - 30px;y:(parent.height - self.height)/2;width:28px;text:"×";accessible-label:root.english ? "Close tab" : "关闭标签";clicked=>{root.close();}changed has-focus=>{root.focused(self.has-focus);}}
+    close-button:=IconButton{x:parent.width - 30px;y:(parent.height - self.height)/2;width:28px;symbol:Icons.close;accessible-label:root.english ? "Close tab" : "关闭标签";clicked=>{root.close();}changed has-focus=>{root.focused(self.has-focus);}}
     if scope.has-focus:Rectangle{border-width:1px;border-color:root.accent;background:transparent;}
     if root.selected:Rectangle{y:parent.height - 2px;height:2px;width:parent.width;background:root.accent;}
 }

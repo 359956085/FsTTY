@@ -16,6 +16,13 @@ pub struct NativeHost {
 }
 
 impl NativeHost {
+    /// Configure an explicitly opted-in diagnostic process before creating threads.
+    /// The child Host inherits this private selector; no settings or IPC format changes.
+    #[cfg(all(windows, feature = "native-runtime-probe"))]
+    pub fn configure_git_runtime_probe(root: Option<&std::path::Path>) -> Result<(), String> {
+        crate::services::local_terminal_service::configure_git_runtime_probe(root)
+    }
+
     /// Inject an existing business graph; no GUI, logger reset or duplicate stores.
     pub fn from_services(state: RuntimeServices) -> Self {
         Self { state }
@@ -548,6 +555,19 @@ impl NativeHost {
         }
     }
 
+    /// Read-only native GUI browse, using an already-open SSH connection.
+    /// This does not connect, obtain credentials, or bypass the SFTP path/type checks.
+    pub async fn read_remote_directory(
+        &self,
+        connection: &str,
+        path: &str,
+    ) -> Result<fstty_core::remote_browser::Directory, AppError> {
+        self.state
+            .connection_manager
+            .browse_directory(connection, path)
+            .await
+    }
+
     /// Read-only GUI history query, sharing the existing database and pagination contract.
     pub async fn list_command_history(
         &self,
@@ -597,3 +617,16 @@ impl NativeHost {
             .await;
     }
 }
+
+impl fstty_core::remote_browser::Store for NativeHost {
+    fn list(
+        &self,
+        target: fstty_core::remote_browser::Target,
+        path: String,
+    ) -> fstty_core::remote_browser::DirectoryFuture<'_> {
+        Box::pin(async move { self.read_remote_directory(&target.connection, &path).await })
+    }
+}
+
+#[cfg(test)]
+mod security_tests;

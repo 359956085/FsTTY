@@ -1,3 +1,4 @@
+import {Icons, IconButton} from "icons.slint";
 import {HorizontalBox,VerticalBox,LineEdit,Button,ScrollView} from "std-widgets.slint";
 export component GroupField inherits Rectangle {
     in property<[string]> choices;in property<bool> english;in property<bool> busy;in property<color> surface;in property<color> text-color;in property<color> accent;
@@ -16,7 +17,7 @@ export component GroupField inherits Rectangle {
     FocusScope{key-pressed(e)=>{if e.text==Key.Tab{popup.close();return reject;}if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}if e.text==Key.UpArrow{root.key(-1);return accept;}if e.text==Key.DownArrow{root.key(1);return accept;}if e.text==Key.Return && popup.is-open{root.key(0);return accept;}if e.text==Key.Escape && popup.is-open{popup.close();return accept;}return reject;}
         HorizontalBox{padding:0px;spacing:4px;
             input:=LineEdit{text<=>root.text;placeholder-text:root.english ? "Ungrouped" : "未分组";enabled:!root.busy;edited=>{root.show();}}
-            toggle:=Button{width:32px;text:popup.is-open ? "⌃" : "⌄";accessible-label:root.english ? "Select group" : "选择分组";enabled:!root.busy;clicked=>{if popup.is-open{popup.close();}else{root.show();}}}
+            toggle:=IconButton{width:32px;symbol:popup.is-open ? Icons.chevron-up : Icons.chevron-down;accessible-label:root.english ? "Select group" : "选择分组";enabled:!root.busy;clicked=>{if popup.is-open{popup.close();}else{root.show();}}}
         }
     }
     popup:=PopupWindow{x:0px;y:root.height;width:root.width;height:min(252px,root.choices.length*32px+8px);close-policy:close-on-click-outside;

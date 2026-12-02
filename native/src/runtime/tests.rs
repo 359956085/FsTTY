@@ -17,6 +17,8 @@ struct FakeHost {
     shutdowns: AtomicUsize,
     writing: Arc<AtomicUsize>,
     fail_close: AtomicBool,
+    fail_write: AtomicBool,
+    fail_record: AtomicBool,
     writes: Mutex<Vec<Vec<u8>>>,
     commands: Mutex<Vec<String>>,
     errors: Mutex<Vec<String>>,
@@ -37,6 +39,8 @@ impl Default for FakeHost {
             shutdowns: AtomicUsize::new(0),
             writing: Default::default(),
             fail_close: AtomicBool::new(false),
+            fail_write: AtomicBool::new(false),
+            fail_record: AtomicBool::new(false),
             writes: Default::default(),
             commands: Default::default(),
             errors: Default::default(),
@@ -76,6 +80,9 @@ impl Host for FakeHost {
         self.writing.fetch_add(1, Ordering::SeqCst);
         let _guard = Writing(self.writing.clone());
         gate(&self.write_gate).await;
+        if self.fail_write.load(Ordering::SeqCst) {
+            return Err(io::Error::other("fixture write failure"));
+        }
         self.writes.lock().unwrap().push(bytes);
         Ok(())
     }
@@ -99,6 +106,9 @@ impl Host for FakeHost {
     async fn record_command(&self, command: String) -> io::Result<()> {
         self.recording.fetch_add(1, Ordering::SeqCst);
         gate(&self.record_gate).await;
+        if self.fail_record.load(Ordering::SeqCst) {
+            return Err(io::Error::other("fixture history write error"));
+        }
         self.commands.lock().unwrap().push(command);
         Ok(())
     }
@@ -1274,4 +1284,129 @@ async fn active_history_truncation_reports_without_replacing_the_terminal_or_tra
     drop(t);
     drop(app);
     eventually(|| pool.reserved_bytes() == 0).await;
+}
+
+#[cfg(feature = "sdk-next")]
+mod endurance;
+
+mod history_failure;
+
+mod input_close;
+
+mod natural_close;
+
+// The native SSH fixture must check actual metadata before allocating an SDK session.
+#[cfg(feature = "sdk-next")]
+#[tokio::test]
+async fn ssh_fixture_rejection_waits_for_cleanup_without_a_parser_or_hook() {
+    use fstty_core::models::ShellName;
+    for actual in [None, Some(ShellName::Bash)] {
+        let host = Arc::new(FakeHost {
+            remote: Some(RemoteMetadata {
+                home_path: "/fixture".into(),
+                shell_name: actual,
+            }),
+            ..Default::default()
+        });
+        host.close_gate.send_replace(false);
+        let checked = crate::ssh_probe::CheckedShellHost {
+            host: host.clone(),
+            session: "approved".into(),
+            expected: ShellName::Zsh,
+        };
+        let app = Workspace::new(Arc::new(checked), tokio::runtime::Handle::current(), false);
+        let terminal = app.start(Open::Ssh("approved".into())).unwrap();
+        eventually(|| host.closes.load(Ordering::SeqCst) == 1).await;
+        assert!(terminal.screen().is_none());
+        assert!(terminal.generation().is_none());
+        assert!(host.writes.lock().unwrap().is_empty());
+        assert!(timeout(Duration::from_millis(20), terminal.closed())
+            .await
+            .is_err());
+        host.close_gate.send_replace(true);
+        assert!(terminal
+            .closed()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("expected Zsh"));
+        assert!(app.shutdown().await.is_err());
+        assert!(host.outputs.lock().unwrap().is_empty());
+        assert_eq!(host.closes.load(Ordering::SeqCst), 1);
+    }
+}
+#[cfg(feature = "sdk-next")]
+#[tokio::test]
+async fn ssh_fixture_changed_target_is_rejected_before_the_host_opens() {
+    let host = Arc::new(FakeHost::default());
+    let checked = crate::ssh_probe::CheckedShellHost {
+        host: host.clone(),
+        session: "approved".into(),
+        expected: fstty_core::models::ShellName::Bash,
+    };
+    let app = Workspace::new(Arc::new(checked), tokio::runtime::Handle::current(), false);
+    let terminal = app.start(Open::Ssh("other".into())).unwrap();
+    assert!(terminal
+        .closed()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("target changed"));
+    assert!(app.shutdown().await.is_err());
+    assert_eq!(host.opening.load(Ordering::SeqCst), 0);
+    assert_eq!(host.closes.load(Ordering::SeqCst), 0);
+    assert!(terminal.screen().is_none());
+}
+#[cfg(feature = "sdk-next")]
+#[tokio::test]
+async fn ssh_fixture_matching_bash_and_zsh_keep_real_metadata_and_byte_io() {
+    use fstty_core::models::ShellName;
+    for expected in [ShellName::Bash, ShellName::Zsh] {
+        let host = Arc::new(FakeHost {
+            remote: Some(RemoteMetadata {
+                home_path: "/fixture".into(),
+                shell_name: Some(expected),
+            }),
+            ..Default::default()
+        });
+        let checked = crate::ssh_probe::CheckedShellHost {
+            host: host.clone(),
+            session: "approved".into(),
+            expected,
+        };
+        let app = Workspace::new(Arc::new(checked), tokio::runtime::Handle::current(), false);
+        let terminal = app.start(Open::Ssh("approved".into())).unwrap();
+        eventually(|| terminal.snapshot().phase == Phase::Running).await;
+        assert_eq!(terminal.snapshot().integration_shell, Some(expected));
+        assert!(terminal.screen().is_some());
+        terminal
+            .input(TerminalInput::Write(vec![0, 255, 27]))
+            .await
+            .unwrap();
+        eventually(|| !host.writes.lock().unwrap().is_empty()).await;
+        assert_eq!(host.writes.lock().unwrap()[0], [0, 255, 27]);
+        app.close_tab(terminal.id());
+        terminal.closed().await.unwrap();
+        app.shutdown().await.unwrap();
+        assert_eq!(host.closes.load(Ordering::SeqCst), 1);
+    }
+}
+#[cfg(feature = "sdk-next")]
+#[tokio::test]
+async fn ssh_fixture_preserves_cleanup_failure_alongside_shell_mismatch() {
+    let host = Arc::new(FakeHost::default());
+    host.fail_close.store(true, Ordering::SeqCst);
+    let checked = crate::ssh_probe::CheckedShellHost {
+        host: host.clone(),
+        session: "approved".into(),
+        expected: fstty_core::models::ShellName::Bash,
+    };
+    let app = Workspace::new(Arc::new(checked), tokio::runtime::Handle::current(), false);
+    let terminal = app.start(Open::Ssh("approved".into())).unwrap();
+    let error = terminal.closed().await.unwrap_err().to_string();
+    assert!(error.contains("expected Bash"));
+    assert!(error.contains("cleanup failed: fixture close error"));
+    assert!(terminal.screen().is_none());
+    assert!(app.shutdown().await.is_err());
+    assert_eq!(host.closes.load(Ordering::SeqCst), 1);
 }

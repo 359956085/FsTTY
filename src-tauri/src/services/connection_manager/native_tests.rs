@@ -3,6 +3,7 @@ use russh::{server, ChannelId};
 use tokio_util::sync::CancellationToken;
 
 struct Peer {
+    early_sftp: bool,
     channels: Vec<russh::Channel<server::Msg>>,
     input: mpsc::UnboundedSender<Vec<u8>>,
     flood: CancellationToken,
@@ -61,6 +62,10 @@ impl server::Handler for Peer {
         _: &str,
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if self.early_sftp {
+            session.data(id, vec![0, 0, 0, 5, 2, 0, 0, 0, 3])?;
+            return session.channel_success(id);
+        }
         session.channel_failure(id)?;
         session.close(id)
     }
@@ -104,6 +109,7 @@ async fn native_ssh_preserves_binary_and_closes_with_a_full_output_queue() {
         let (input, mut received) = mpsc::unbounded_channel();
         let flood = CancellationToken::new();
         let peer = Peer {
+            early_sftp: false,
             channels: vec![],
             input,
             flood: flood.clone(),
@@ -190,4 +196,73 @@ async fn shutdown_cancels_all_pending_native_connection_attempts() {
     assert!(second.cancelled.load(Ordering::Acquire));
     drop(manager);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn sftp_startup_bytes_before_success_are_preserved() {
+    time::timeout(Duration::from_secs(10), async {
+        let directory = std::env::temp_dir().join(format!("fstty-sftp-early-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let config = fstty_broker::proxy::server_config().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        learn_known_hosts_path(
+            "127.0.0.1",
+            address.port(),
+            config.keys[0].public_key(),
+            directory.join("known_hosts"),
+        )
+        .unwrap();
+        let (input, mut received) = mpsc::unbounded_channel();
+        let peer = Peer {
+            early_sftp: true,
+            channels: vec![],
+            input,
+            flood: CancellationToken::new(),
+        };
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            if let Ok(connection) = server::run_stream(config, socket, peer).await {
+                let _ = connection.await;
+            }
+        });
+        let stored = StoredSession {
+            id: Uuid::new_v4().to_string(),
+            name: "early-sftp".into(),
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            username: "fixture".into(),
+            group: String::new(),
+            tags: vec![],
+            auth: crate::models::SessionAuth::Password,
+            login_save_prompted: false,
+        };
+        let manager = ConnectionManager::new(&directory);
+        let mut client = manager
+            .open_transport(&stored)
+            .await
+            .unwrap_or_else(|_| panic!("loopback connect failed"));
+        assert!(client.authenticate_none("fixture").await.unwrap().success());
+        let sftp = time::timeout(Duration::from_secs(3), open_sftp_with_handle(&mut client))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut init = Vec::new();
+        while init.len() < 9 {
+            init.extend(received.recv().await.unwrap());
+        }
+        assert_eq!(&init[..9], &[0, 0, 0, 5, 1, 0, 0, 0, 3]);
+        drop(sftp);
+        client
+            .disconnect(Disconnect::ByApplication, "", "")
+            .await
+            .unwrap();
+        server.abort();
+        let _ = server.await;
+        drop(client);
+        drop(manager);
+        std::fs::remove_dir_all(directory).unwrap();
+    })
+    .await
+    .unwrap();
 }

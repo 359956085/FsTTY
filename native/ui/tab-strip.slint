@@ -1,0 +1,49 @@
+import {HorizontalBox} from "std-widgets.slint";
+import {WorkspaceTab, TerminalPane} from "workspace-tab.slint";
+
+export component TabStrip inherits Rectangle {
+    in property<[TerminalPane]> panes;
+    in property<int> active;
+    in property<bool> english;
+    in property<color> accent;
+    in property<color> text-color;
+    in property<string> focus-request;
+    in property<int> focus-serial;
+    callback choose(string); callback close(string); callback context(string,float,float);
+    callback navigate(string,int); callback focused(string,bool);
+    min-width:0px; horizontal-stretch:1;clip:true;
+    max-width:max(0px,root.panes.length*178px - 8px);
+    preferred-width:self.max-width;
+    out property<length> view-width:root.width;
+    out property<length> item-width:clamp((root.view-width - max(0,root.panes.length - 1)*8px)/max(1,root.panes.length),100px,170px);
+    out property<length> content-width:max(root.view-width,root.panes.length*(root.item-width+8px) - 8px);
+    in-out property<length> offset:0px;
+    property<string> active-key:root.active>=0 && root.active<root.panes.length ? root.panes[root.active].key : "";
+    property<int> count:root.panes.length;
+    public function scroll(delta:length){root.offset=clamp(root.offset+delta,min(0px,root.view-width - root.content-width),0px);}
+    public function reveal(index:int){
+        // Clamp immediately when closing tabs or resizing shrinks the scroll range.
+        root.scroll(0px);
+        if index>=0 && index<root.panes.length {
+            let left=index*(root.item-width+8px)+root.offset;
+            if left<0px {root.scroll(-left);}else if left+root.item-width>root.view-width {root.scroll(root.view-width - left - root.item-width);}
+        }
+    }
+    changed active-key=>{root.reveal(root.active);}
+    changed count=>{root.reveal(root.active);}
+    changed view-width=>{root.reveal(root.active);}
+    changed item-width=>{root.reveal(root.active);}
+    TouchArea {
+        // Vertical wheel over the header browses tabs; it never reaches terminal input.
+        scroll-event(event)=>{root.scroll(abs(event.delta-x)>abs(event.delta-y) ? event.delta-x : event.delta-y);return accept;}
+        HorizontalBox {x:root.offset;width:root.content-width;height:parent.height;padding:0px;spacing:8px;
+                for pane[index] in root.panes:WorkspaceTab {
+                    id:pane.key;title:pane.title;kind:pane.kind;administrator:pane.administrator;status:pane.status;status-label:pane.status-label;selected:root.active==index;english:root.english;accent:root.accent;text-color:root.text-color;
+                    preferred-width:root.item-width;min-width:root.item-width;max-width:root.item-width;
+                    focus-request:root.focus-request;focus-serial:root.focus-serial;
+                    choose=>{root.choose(pane.key);}close=>{root.close(pane.key);}context(x,y)=>{root.context(pane.key,x,y);}navigate(direction)=>{root.navigate(pane.key,direction);}
+                    focused(value)=>{if value{root.reveal(index);}root.focused(pane.key,value);}
+                }
+        }
+    }
+}

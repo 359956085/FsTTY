@@ -19,6 +19,12 @@ struct MemoryFs {
     entries: BTreeMap<String, Node>,
     changes: Vec<String>,
     permission_delay_ms: u64,
+    directory_opens: usize,
+    directory_closes: usize,
+    directory_gate: Option<(
+        tokio_util::sync::CancellationToken,
+        tokio_util::sync::CancellationToken,
+    )>,
     read_gate: Option<(
         tokio_util::sync::CancellationToken,
         tokio_util::sync::CancellationToken,
@@ -178,20 +184,34 @@ impl russh_sftp::server::Handler for FixtureSftp {
         bytes[start..start + data.len()].copy_from_slice(&data);
         Ok(ok(id))
     }
-    async fn close(&mut self, id: u32, _: String) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
+        let mut fs = self.fs.lock().unwrap();
+        if fs
+            .entries
+            .get(&path)
+            .is_some_and(|n| n.mode & 0o170000 == 0o040000)
+        {
+            fs.directory_closes += 1;
+        }
         Ok(ok(id))
     }
     async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
-        let fs = self.fs.lock().unwrap();
+        let mut fs = self.fs.lock().unwrap();
         let node = fs.entries.get(&path).ok_or(StatusCode::NoSuchFile)?;
         if node.mode & 0o170000 != 0o040000 {
             return Err(StatusCode::Failure);
         }
+        fs.directory_opens += 1;
         drop(fs);
         self.read_dirs.remove(&path);
         Ok(Handle { id, handle: path })
     }
     async fn readdir(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let gate = self.fs.lock().unwrap().directory_gate.clone();
+        if let Some((started, release)) = gate {
+            started.cancel();
+            release.cancelled().await;
+        }
         let offset = self.read_dirs.entry(path.clone()).or_default();
         let fs = self.fs.lock().unwrap();
         let prefix = path.trim_end_matches('/').to_owned() + "/";
@@ -403,6 +423,148 @@ impl Fixture {
         tokio::fs::remove_dir_all(path).await.unwrap();
     }
 }
+#[tokio::test]
+async fn native_browser_clear_or_drop_closes_started_directory_without_running_queued_reads() {
+    use fstty_core::remote_browser::{Controller, Target};
+    for drop_owner in [false, true] {
+        let f = Fixture::new().await;
+        let started = tokio_util::sync::CancellationToken::new();
+        let release = tokio_util::sync::CancellationToken::new();
+        f.fs.lock().unwrap().directory_gate = Some((started.clone(), release.clone()));
+        let mut services =
+            crate::services::RuntimeServices::new(f.directory.join("native-browser"));
+        services.connection_manager = f.manager.clone();
+        let host = Arc::new(crate::native::NativeHost::from_services(services));
+        let browser = Controller::new(host.clone(), tokio::runtime::Handle::current());
+        let target = Target {
+            tab: Uuid::new_v4(),
+            generation: 1,
+            connection: f.connection.clone(),
+        };
+        browser.bind(target.clone(), "/tree".into());
+        time::timeout(Duration::from_secs(5), started.cancelled())
+            .await
+            .unwrap();
+        assert_eq!(f.fs.lock().unwrap().directory_opens, 1);
+        for _ in 0..64 {
+            browser.navigate(&target, "/out".into());
+        }
+        if drop_owner {
+            drop(browser);
+        } else {
+            browser.clear();
+            assert!(browser.status().target.is_none());
+            drop(browser);
+        }
+        release.cancel();
+        time::timeout(Duration::from_secs(5), async {
+            loop {
+                if f.fs.lock().unwrap().directory_closes == 1 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // The connection remains usable; the first directory was closed before disconnect.
+        let directory = host
+            .read_remote_directory(&f.connection, "/out")
+            .await
+            .unwrap();
+        assert_eq!(directory.path, "/out");
+        assert!(directory.entries.is_empty());
+        assert_eq!(f.fs.lock().unwrap().directory_opens, 2);
+        assert_eq!(f.fs.lock().unwrap().directory_closes, 2);
+        assert!(f.fs.lock().unwrap().changes.is_empty());
+        drop(host);
+        f.close().await;
+    }
+}
+
+#[tokio::test]
+async fn native_browser_lists_existing_sftp_read_only_and_rejects_invalid_targets() {
+    use fstty_core::remote_browser::{Controller, Target};
+    let f = Fixture::new().await;
+    let mut services = crate::services::RuntimeServices::new(f.directory.join("native-browser"));
+    services.connection_manager = f.manager.clone();
+    let host = Arc::new(crate::native::NativeHost::from_services(services));
+    let before =
+        f.fs.lock()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|(p, n)| (p.clone(), n.mode, n.bytes.clone()))
+            .collect::<Vec<_>>();
+    let target = Target {
+        tab: Uuid::new_v4(),
+        generation: 1,
+        connection: f.connection.clone(),
+    };
+    let browser = Controller::new(host.clone(), tokio::runtime::Handle::current());
+    browser.bind(target.clone(), "/tree/./empty/..".into());
+    time::timeout(Duration::from_secs(5), async {
+        while browser.status().busy() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let status = browser.status();
+    assert!(status.error.is_none());
+    let directory = status.directory.unwrap();
+    assert_eq!(directory.path, "/tree");
+    assert_eq!(
+        directory
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        ["empty", ".hidden", "one.txt", "link"]
+    );
+    assert_eq!(directory.entries[0].kind, crate::models::FileKind::Folder);
+    assert_eq!(directory.entries[3].kind, crate::models::FileKind::Symlink);
+    assert_eq!(directory.entries[2].size, Some(5));
+    assert!(matches!(
+        host.read_remote_directory(&f.connection, "relative").await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(host
+        .read_remote_directory(&f.connection, "/tree/link")
+        .await
+        .is_err());
+    assert!(host
+        .read_remote_directory(&f.connection, "/tree/one.txt")
+        .await
+        .is_err());
+    assert!(host
+        .read_remote_directory(&f.connection, "/missing")
+        .await
+        .is_err());
+    assert!(host
+        .read_remote_directory("not-the-open-connection", "/tree")
+        .await
+        .is_err());
+    let after =
+        f.fs.lock()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|(p, n)| (p.clone(), n.mode, n.bytes.clone()))
+            .collect::<Vec<_>>();
+    assert_eq!(before, after);
+    assert!(f.fs.lock().unwrap().changes.is_empty());
+    f.manager.disconnect(&f.connection).await.unwrap();
+    assert!(host
+        .read_remote_directory(&f.connection, "/tree")
+        .await
+        .is_err());
+    browser.clear();
+    drop(browser);
+    drop(host);
+    f.close().await;
+}
+
 #[tokio::test]
 async fn sftp_directory_download_keeps_empty_hidden_and_binary_and_skips_links() {
     let f = Fixture::new().await;

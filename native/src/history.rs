@@ -142,11 +142,7 @@ impl Ui {
         this
     }
     fn blocked(ui: &NativeWindow) -> bool {
-        ui.get_settings_open()
-            || ui.get_editor_open()
-            || ui.get_group_open()
-            || ui.get_context_open()
-            || ui.get_work_menu_open()
+        crate::input_state::blocked(ui, crate::input_state::Owner::History)
     }
     fn valid(&self, ui: &NativeWindow) -> bool {
         let s = self.state.borrow();
@@ -177,8 +173,11 @@ impl Ui {
                 .is_some_and(|s| s.lock().unwrap().view_epoch() == t.epoch)
     }
     pub fn open(&self, ui: &NativeWindow, search: bool) {
-        if self.runtime.management.status().mutating || Self::blocked(ui) || ui.get_history_open() {
-            if search && ui.get_history_open() {
+        if self.runtime.management.status().mutating || Self::blocked(ui) {
+            return;
+        }
+        if ui.get_history_open() {
+            if search {
                 ui.invoke_focus_history_search();
             }
             return;
@@ -237,7 +236,7 @@ impl Ui {
         }
         ui.set_history_open(false);
         ui.set_history_busy(false);
-        if focus {
+        if focus && !Self::blocked(ui) {
             ui.invoke_focus_terminal();
         }
     }
@@ -393,7 +392,7 @@ impl Ui {
         ui.invoke_reveal_history_active();
     }
     fn navigate(&self, ui: &NativeWindow, direction: i32) {
-        if ui.get_history_busy() {
+        if !ui.get_history_open() || !self.valid(ui) || ui.get_history_busy() {
             return;
         }
         let status = self.runtime.controller.status();
@@ -419,6 +418,13 @@ impl Ui {
         composing: bool,
         focused: bool,
     ) -> bool {
+        if Self::blocked(ui) {
+            self.state.borrow_mut().held = None;
+            if ui.get_history_open() {
+                self.close(ui, false);
+            }
+            return false;
+        }
         {
             let mut s = self.state.borrow_mut();
             if s.held.as_deref() == Some(code) && repeat {

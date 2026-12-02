@@ -18,6 +18,17 @@ use std::{
     },
     time::{Duration, Instant},
 };
+/// UI-thread acceptance observer. Production passes None; Workspace retains Session ownership.
+pub trait Observer {
+    fn visible(
+        &self,
+        ui: &NativeWindow,
+        mode: &lifecycle::Ui,
+        tabs: &Rc<RefCell<Vec<TabView>>>,
+        keyboard: &crate::KeyHandler,
+    );
+    fn detached(&self, mode: &lifecycle::Runtime);
+}
 struct State {
     step: u8,
     started: Instant,
@@ -80,6 +91,68 @@ fn fitted(ui: &NativeWindow, tabs: &Rc<RefCell<Vec<TabView>>>, index: usize) -> 
     let ready = screen.lock().unwrap().size() == expected;
     ready
 }
+/// Assert the very first logically fitted frame is already rasterized at the actual window DPI.
+#[cfg(feature = "sdk-next")]
+pub(super) fn check_first_frame_raster(
+    ui: &NativeWindow,
+    tabs: &Rc<RefCell<Vec<TabView>>>,
+    index: usize,
+) -> std::io::Result<()> {
+    use slint::Model;
+    let tabs = tabs.borrow();
+    let tab = tabs
+        .get(index)
+        .ok_or_else(|| std::io::Error::other("missing raster tab"))?;
+    let view = tab
+        .binding
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("missing raster binding"))?
+        .borrow();
+    let screen = tab
+        .terminal
+        .screen()
+        .ok_or_else(|| std::io::Error::other("missing raster screen"))?;
+    let size = screen.lock().unwrap().size();
+    let scale = ui.window().scale_factor();
+    let (cw, ch) = view.cell_size();
+    let width = (cw * scale).round() as u32 * u32::from(size.cols());
+    let height = (ch * scale).round() as u32;
+    let model = view.model();
+    if model.row_count() != usize::from(size.rows()) {
+        return Err(std::io::Error::other("first frame has missing rows"));
+    }
+    for row in 0..model.row_count() {
+        let image = model
+            .row_data(row)
+            .ok_or_else(|| std::io::Error::other("first frame image missing"))?;
+        if image.size().width != width || image.size().height != height {
+            return Err(std::io::Error::other(format!(
+                "first frame row {row}: image {:?}, expected {width}x{height} at DPI scale {scale}",
+                image.size()
+            )));
+        }
+    }
+    eprintln!(
+        "first-frame raster: scale={scale}, rows={}, image={width}x{height}, physical-size-match=true",
+        model.row_count()
+    );
+    Ok(())
+}
+// Exercise each view explicitly; a never-presented background tab need not own one.
+fn visit_missing_view(ui: &NativeWindow, tabs: &Rc<RefCell<Vec<TabView>>>) -> bool {
+    let target = {
+        tabs.borrow()
+            .iter()
+            .find(|tab| tab.binding.is_none())
+            .map(|tab| tab.terminal.id())
+    };
+    if let Some(id) = target {
+        ui.invoke_select_tab(id.to_string().into());
+        true
+    } else {
+        false
+    }
+}
 impl Probe {
     fn check_time(&self) {
         assert!(
@@ -113,11 +186,13 @@ impl Probe {
             }
             2 => {
                 if tabs.borrow().len() != 2
-                    || tabs.borrow().iter().any(|t| t.binding.is_none())
                     || s.terms
                         .iter()
                         .any(|t| !matches!(t.snapshot().phase, crate::Phase::Running))
                 {
+                    return;
+                }
+                if visit_missing_view(ui, tabs) {
                     return;
                 }
                 for t in &s.terms {
@@ -199,10 +274,17 @@ impl Probe {
                 s.step = 5;
             }
             7 => {
-                if tabs.borrow().len() != 2
-                    || tabs.borrow().iter().any(|t| t.binding.is_none())
-                    || !fitted(ui, tabs, 0)
-                {
+                if tabs.borrow().len() != 2 {
+                    return;
+                }
+                if visit_missing_view(ui, tabs) {
+                    return;
+                }
+                if ui.get_active_tab() != 0 {
+                    ui.invoke_select_tab(s.terms[0].id().to_string().into());
+                    return;
+                }
+                if !fitted(ui, tabs, 0) {
                     return;
                 }
                 assert_eq!(ui.get_active_tab(), 0);
@@ -223,6 +305,8 @@ impl Probe {
                 drop(t);
                 assert_eq!(top(&s.terms[0]), s.top);
                 assert!(mode.error().is_none());
+                #[cfg(feature = "sdk-next")]
+                check_first_frame_raster(ui, tabs, 0).unwrap();
                 if !capture(ui, "restored") {
                     return;
                 }
@@ -322,6 +406,20 @@ impl Probe {
         }
     }
 }
+impl Observer for Probe {
+    fn visible(
+        &self,
+        ui: &NativeWindow,
+        mode: &lifecycle::Ui,
+        tabs: &Rc<RefCell<Vec<TabView>>>,
+        keyboard: &crate::KeyHandler,
+    ) {
+        Probe::visible(self, ui, mode, tabs, keyboard);
+    }
+    fn detached(&self, mode: &lifecycle::Runtime) {
+        Probe::detached(self, mode);
+    }
+}
 pub fn run(
     executor: &tokio::runtime::Runtime,
     host: &NativeHost,
@@ -372,7 +470,7 @@ pub fn run(
         appearance,
         shortcuts,
         mode,
-        Some(probe.clone()),
+        Some(Rc::new(probe.clone())),
     )?;
     assert_eq!(probe.state.borrow().step, 12);
     assert_eq!(host.lightweight_preferences()?, (true, true));

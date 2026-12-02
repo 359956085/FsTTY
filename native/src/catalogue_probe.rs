@@ -46,6 +46,7 @@ struct Snapshot {
     tabs: Vec<uuid::Uuid>,
     keys: Vec<String>,
     names: Vec<String>,
+    kinds: Vec<crate::TerminalKind>,
     english: bool,
     focused: bool,
     error: String,
@@ -98,6 +99,7 @@ impl Probe {
             tabs: tabs.borrow().iter().map(|t| t.terminal.id()).collect(),
             keys: rows.iter().map(|r| r.key.to_string()).collect(),
             names: rows.iter().map(|r| r.name.to_string()).collect(),
+            kinds: rows.iter().map(|r| r.kind).collect(),
             english: ui.get_settings_english(),
             focused: ui.get_list_row_focused(),
             error: ui.get_list_error().to_string(),
@@ -143,6 +145,19 @@ async fn scenario(
             "管理员 CMD"
         }
     );
+    for (key, expected) in [
+        ("quick:cmd", crate::TerminalKind::Cmd),
+        ("quick:powershell", crate::TerminalKind::Powershell),
+        ("quick:git-bash", crate::TerminalKind::GitBash),
+        ("quick:admin-cmd", crate::TerminalKind::Cmd),
+    ] {
+        let index = labels
+            .keys
+            .iter()
+            .position(|k| k == key)
+            .expect("missing quick target");
+        assert_eq!(labels.kinds[index], expected);
+    }
     let m = Modifiers::default();
     let selected = driver.send(Command::Select("quick:cmd")).await?;
     assert!(selected.focused);
