@@ -1,8 +1,11 @@
 use super::*;
 use crate::models::{FileKind, PermissionPatch};
 use crate::services::{
+    connection_manager::UploadOutcome,
     connection_paths::checked_join_remote_path,
-    local_files::{absolute_local, ensure_directory, is_link, local_key},
+    local_files::{
+        absolute_local, check_download_directory, is_link, local_key, resolve_download_directory,
+    },
 };
 use std::path::PathBuf;
 const MAX_ITEMS: usize = 10_000;
@@ -12,6 +15,7 @@ pub(super) struct TreeItem {
     source: String,
     parts: Vec<String>,
     directory: bool,
+    size: u64,
 }
 #[derive(Default)]
 pub(super) struct Manifest {
@@ -143,6 +147,7 @@ pub(super) async fn scan_local(paths: Vec<String>) -> Result<Manifest, AppError>
             source: path.to_string_lossy().into_owned(),
             parts,
             directory,
+            size: metadata.len(),
         });
     }
     Ok(manifest)
@@ -209,6 +214,7 @@ async fn scan_remote(
             source: entry.path,
             parts,
             directory,
+            size: entry.size,
         });
     }
     Ok(manifest)
@@ -233,6 +239,15 @@ pub(super) async fn start_manifest(job: &TransferJob, manifest: &Manifest, phase
         s.details.total_directories =
             Some(manifest.items.iter().filter(|i| i.directory).count() as u32);
         s.queued_count = s.batch_total;
+        if s.direction == TransferJobDirection::Download {
+            // Do not switch from directory-count progress to bytes halfway
+            // through preparation of the local tree.
+            s.total_bytes = manifest
+                .items
+                .iter()
+                .filter(|i| !i.directory)
+                .fold(0u64, |total, item| total.saturating_add(item.size));
+        }
     })
     .await;
 }
@@ -254,33 +269,105 @@ async fn finish(job: &TransferJob) {
     })
     .await;
 }
+fn record_failure(s: &mut TransferJobSummary, name: &str, error: AppError) {
+    s.failed += 1;
+    if s.message.is_none() {
+        s.message = Some(format!("{name}: {error}"));
+    }
+}
+
 async fn item_error(job: &TransferJob, name: &str, error: AppError) {
     job.update(|s| {
-        s.failed += 1;
+        record_failure(s, name, error);
         s.details.processed_items += 1;
-        if s.message.is_none() {
-            s.message = Some(format!("{name}: {error}"));
+        s.active_count = 0;
+    })
+    .await;
+}
+
+fn dequeue_upload(s: &mut TransferJobSummary, item: &TreeItem) {
+    s.queued_count -= 1;
+    s.batch_index = s.batch_total - s.queued_count;
+    s.file_name = item.parts.join("/");
+    s.transferred_bytes = 0;
+    s.total_bytes = 0;
+}
+
+// A failed parent can exclude an entire subtree before any transfer starts.
+// Count each entry once, but consume a queue slot only for manifest files.
+async fn omit_transfer_item(job: &TransferJob, item: &TreeItem, error: Option<AppError>) {
+    job.update(|s| {
+        if !item.directory {
+            if s.direction == TransferJobDirection::Upload {
+                dequeue_upload(s, item);
+            } else {
+                s.queued_count -= 1;
+                s.batch_index += 1;
+                s.total_bytes = s.total_bytes.saturating_sub(item.size);
+            }
+        }
+        s.details.processed_items += 1;
+        if let Some(error) = error {
+            record_failure(s, &item.source, error);
+        } else {
+            s.skipped += 1;
         }
     })
     .await;
 }
+// Validate from the selected root down, before examining any descendant.
+async fn check_upload_source(item: &TreeItem) -> Result<(), AppError> {
+    let source = Path::new(&item.source);
+    let paths: Vec<_> = source.ancestors().take(item.parts.len()).collect();
+    for path in paths.into_iter().rev() {
+        let metadata = tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|e| AppError::Validation(format!("无法检查上传源：{e}")))?;
+        let expected_type = if path == source && !item.directory {
+            metadata.is_file()
+        } else {
+            metadata.is_dir()
+        };
+        if is_link(&metadata) || !expected_type {
+            return Err(AppError::Conflict("上传源类型已变化或是链接".into()));
+        }
+    }
+    Ok(())
+}
+
 async fn upload_one(
     manager: &ConnectionManager,
     job: &Arc<TransferJob>,
     connection: &str,
     item: &TreeItem,
-    parent: &str,
+    base: &str,
 ) {
     job.update(|s| {
-        s.file_name = item.parts.join("/");
-        s.batch_index = s.uploaded + s.failed + 1;
-        s.transferred_bytes = 0;
-        s.total_bytes = 0;
+        dequeue_upload(s, item);
         s.active_count = 1;
     })
     .await;
     let mut overwrite = false;
-    loop {
+    let (uploaded, warning) = loop {
+        if job.cancellation.is_cancelled() {
+            return;
+        }
+        // An overwrite prompt can outlive either directory tree. Resolve both
+        // again on every attempt, without re-enqueuing or recreating parents.
+        let parent = match manager
+            .resolve_upload_directory(connection, base, &item.parts[..item.parts.len() - 1], false)
+            .await
+        {
+            Ok(parent) => parent,
+            Err(error) => {
+                item_error(job, &item.source, error).await;
+                return;
+            }
+        };
+        if let Err(error) = check_upload_source(item).await {
+            item_error(job, &item.source, error).await;
+            return;
+        }
         if job.cancellation.is_cancelled() {
             return;
         }
@@ -288,44 +375,33 @@ async fn upload_one(
         job.set_active_transfer(Some(id.clone())).await;
         let (reporter, task) = job_reporter(job.clone(), id.clone());
         let result = manager
-            .upload_file_reported(connection, &id, &item.source, parent, overwrite, reporter)
+            .upload_file_reported(connection, &id, &item.source, &parent, overwrite, reporter)
             .await;
         let _ = task.await;
         job.set_active_transfer(None).await;
-        if job.cancellation.is_cancelled() {
-            return;
-        }
         match result {
-            Ok(()) => {
-                job.update(|s| s.uploaded += 1).await;
-                break;
+            Ok(UploadOutcome::Committed { warning }) => break (true, warning),
+            Ok(UploadOutcome::RecoveryRequired(error)) => {
+                job.update(|s| {
+                    record_recovery_notice(s, error.to_string());
+                    s.failed += 1;
+                    s.details.processed_items += 1;
+                    s.active_count = 0;
+                })
+                .await;
+                return;
             }
+            Ok(UploadOutcome::Cancelled) => return,
+            Err(_) if job.cancellation.is_cancelled() => return,
             Err(AppError::Conflict(_)) if !overwrite => {
-                // A directory or symlink cannot be overwritten as a file.
-                let target = checked_join_remote_path(parent, item.parts.last().expect("nonempty"));
-                if let Ok(target) = target {
-                    if manager
-                        .file_details(connection, &target)
-                        .await
-                        .is_ok_and(|m| m.kind != FileKind::File)
-                    {
-                        item_error(job, &target, AppError::Conflict("目标类型不匹配".into())).await;
-                        return;
-                    }
-                }
-                job.update(|s| s.state = TransferJobState::WaitingForConflict)
-                    .await;
+                job.begin_conflict().await;
                 match wait_for_conflict_decision(manager, job, connection).await {
                     TransferConflictDecision::Overwrite => {
                         overwrite = true;
                         job.update(|s| s.state = TransferJobState::Running).await;
                     }
-                    TransferConflictDecision::Skip => {
-                        job.update(|s| s.skipped += 1).await;
-                        break;
-                    }
+                    TransferConflictDecision::Skip => break (false, None),
                     TransferConflictDecision::Cancel => {
-                        job.cancelled.store(true, Ordering::Release);
                         job.cancellation.cancel();
                         return;
                     }
@@ -336,11 +412,18 @@ async fn upload_one(
                 return;
             }
         }
-    }
+    };
     job.update(|s| {
+        if let Some(message) = warning {
+            record_recovery_notice(s, message);
+        }
+        if uploaded {
+            s.uploaded += 1;
+        } else {
+            s.skipped += 1;
+        }
         s.details.processed_items += 1;
         s.active_count = 0;
-        s.queued_count = s.queued_count.saturating_sub(1);
     })
     .await;
 }
@@ -351,7 +434,7 @@ pub(super) async fn run_upload_tree(
     paths: Vec<String>,
     base: String,
 ) {
-    if job.cancelled.load(Ordering::Acquire) {
+    if job.cancellation.is_cancelled() {
         finish_cancelled(&job).await;
         return;
     }
@@ -375,44 +458,22 @@ pub(super) async fn run_upload_tree(
             return;
         }
         if blocked.iter().any(|prefix| item.parts.starts_with(prefix)) {
-            job.update(|s| {
-                s.skipped += 1;
-                s.details.processed_items += 1;
-            })
-            .await;
+            omit_transfer_item(&job, &item, None).await;
             continue;
         }
-        let count = if item.directory {
-            item.parts.len()
-        } else {
-            item.parts.len() - 1
-        };
-        match manager
-            .ensure_upload_directory(&connection, &base, &item.parts[..count])
-            .await
-        {
-            Ok(parent) if !item.directory => {
-                // Revalidate source ancestors; never follow a directory replaced with a link.
-                let source = Path::new(&item.source);
-                let mut valid = true;
-                for ancestor in source.ancestors().take(item.parts.len()) {
-                    if !matches!(tokio::fs::symlink_metadata(ancestor).await, Ok(m) if !is_link(&m))
-                    {
-                        valid = false;
-                        break;
-                    }
-                }
-                if valid {
-                    upload_one(&manager, &job, &connection, &item, &parent).await;
-                } else {
-                    item_error(
-                        &job,
-                        &item.source,
-                        AppError::Conflict("上传源目录已变化".into()),
-                    )
-                    .await;
-                }
+        if !item.directory {
+            upload_one(&manager, &job, &connection, &item, &base).await;
+            continue;
+        }
+        let result = match check_upload_source(&item).await {
+            Ok(()) => {
+                manager
+                    .resolve_upload_directory(&connection, &base, &item.parts, true)
+                    .await
             }
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(_) => {
                 job.update(|s| {
                     s.details.completed_directories += 1;
@@ -421,14 +482,12 @@ pub(super) async fn run_upload_tree(
                 .await;
             }
             Err(e) => {
-                if item.directory {
-                    blocked.push(item.parts.clone());
-                }
-                item_error(&job, &item.source, e).await;
+                blocked.push(item.parts.clone());
+                omit_transfer_item(&job, &item, Some(e)).await;
             }
         }
     }
-    if job.cancellation.is_cancelled() {
+    if job.interrupted_batch().await {
         finish_cancelled(&job).await;
     } else {
         finish(&job).await;
@@ -530,6 +589,10 @@ pub(super) async fn run_download_tree(
             return;
         }
     };
+    if let Err(e) = check_download_directory(Path::new(&local)).await {
+        fail(&job, e).await;
+        return;
+    }
     let root = match tokio::fs::canonicalize(&local).await {
         Ok(p) => p,
         Err(e) => {
@@ -548,11 +611,7 @@ pub(super) async fn run_download_tree(
             return;
         }
         if blocked.iter().any(|p| item.parts.starts_with(p)) {
-            job.update(|s| {
-                s.skipped += 1;
-                s.details.processed_items += 1;
-            })
-            .await;
+            omit_transfer_item(&job, &item, None).await;
             continue;
         }
         let directory_parts = if item.directory {
@@ -561,7 +620,7 @@ pub(super) async fn run_download_tree(
             &item.parts[..item.parts.len() - 1]
         };
         let relative = child_path(Path::new(""), directory_parts);
-        match ensure_directory(&root, &relative).await {
+        match resolve_download_directory(&root, &relative, item.directory).await {
             Ok(_) if item.directory => {
                 job.update(|s| {
                     s.details.completed_directories += 1;
@@ -574,12 +633,13 @@ pub(super) async fn run_download_tree(
                 child_path(&root, &item.parts)
                     .to_string_lossy()
                     .into_owned(),
+                item.size,
             )),
             Err(e) => {
                 if item.directory {
                     blocked.push(item.parts.clone());
                 }
-                item_error(&job, &item.source, e).await;
+                omit_transfer_item(&job, &item, Some(e)).await;
             }
         }
     }
@@ -588,33 +648,16 @@ pub(super) async fn run_download_tree(
         return;
     }
     let worker_job = job.clone();
-    download_batch::run_download_queue(job, slots, targets, move |index, remote, local| {
-        let manager = manager.clone();
-        let job = worker_job.clone();
-        let connection = connection.clone();
-        let root = root.clone();
-        async move {
-            let path = Path::new(&local);
-            let relative = path.parent().and_then(|p| p.strip_prefix(&root).ok());
-            if let Some(relative) = relative {
-                if let Err(e) = ensure_directory(&root, relative).await {
-                    return download_batch::DownloadOutcome::Failed(e.to_string());
-                }
-            } else {
-                return download_batch::DownloadOutcome::Failed("本地目标越界".into());
-            }
-            let parent_count = path
-                .strip_prefix(&root)
-                .map(|p| p.components().count().saturating_sub(1))
-                .unwrap_or(0);
-            if let Err(e) = manager
-                .check_tree_parents(&connection, &remote, parent_count)
-                .await
-            {
-                return download_batch::DownloadOutcome::Failed(e.to_string());
-            }
-            download_batch::download_one(manager, job, connection, index, remote, local).await
-        }
+    download_batch::run_download_queue(job, slots, targets, move |index, target, permit| {
+        download_batch::download_one(
+            manager.clone(),
+            worker_job.clone(),
+            connection.clone(),
+            index,
+            target,
+            root.clone(),
+            permit,
+        )
     })
     .await;
 }
@@ -653,12 +696,16 @@ mod tests {
         assert_eq!(m.items.len(), 3);
         assert_eq!(m.items.iter().filter(|i| i.directory).count(), 2);
         assert_eq!(m.items.iter().filter(|i| !i.directory).count(), 1);
-        assert!(ensure_directory(&root, Path::new("../outside"))
-            .await
-            .is_err());
-        assert!(ensure_directory(&root, Path::new(".hidden/child"))
-            .await
-            .is_err());
+        assert!(
+            resolve_download_directory(&root, Path::new("../outside"), true)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_download_directory(&root, Path::new(".hidden/child"), true)
+                .await
+                .is_err()
+        );
         let canonical = tokio::fs::canonicalize(&root).await.unwrap();
         assert_eq!(
             canonical.parent(),

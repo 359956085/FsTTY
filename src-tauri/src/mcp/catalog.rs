@@ -85,6 +85,15 @@ pub struct McpPermissionCatalogEntry {
     tools: &'static [&'static str],
 }
 
+impl McpPermissionCatalogEntry {
+    pub(crate) fn key(&self) -> &'static str {
+        self.permission_key
+    }
+    pub(crate) fn tools(&self) -> &'static [&'static str] {
+        self.tools
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PermissionGuideEntry {

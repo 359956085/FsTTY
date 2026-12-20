@@ -385,3 +385,46 @@ async fn cancelling_a_device_command_closes_the_channel_but_keeps_ssh_alive() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn native_device_cache_port_reads_the_gui_sampler_without_new_exec_and_rejects_dead_or_headless_connections(
+) {
+    use fstty_core::{device_panel::Store, remote_browser::Target};
+    let mut gui = Fixture::new(true, false).await;
+    gui.start().await;
+    assert_eq!(gui.event().await, ServerEvent::Requested);
+    assert_eq!(gui.event().await, ServerEvent::Closed);
+    let initial = gui.snapshot().await;
+    let mut services = crate::services::RuntimeServices::new(gui._directory.0.join("native-cache"));
+    services.connection_manager = gui.manager.clone();
+    let host = crate::native::NativeHost::from_services(services);
+    let t = Target {
+        tab: Uuid::new_v4(),
+        generation: 1,
+        connection: gui.connection_id.clone(),
+    };
+    for _ in 0..3 {
+        let actual = Store::snapshot(&host, t.clone()).await.unwrap();
+        assert_eq!(actual.connection_id, initial.connection_id);
+        assert_eq!(actual.history, initial.history);
+    }
+    assert!(gui.events.try_recv().is_err());
+    let headless = Fixture::new(false, false).await;
+    gui.manager
+        .register_connection(headless.connection_id.clone(), headless.entry.clone())
+        .await;
+    let mut h = t.clone();
+    h.connection = headless.connection_id.clone();
+    assert!(Store::snapshot(&host, h).await.is_err());
+    assert!(headless.entry.device_metrics.is_none());
+    gui.manager
+        .disconnect(&headless.connection_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        Store::snapshot(&host, t.clone()).await.unwrap().history,
+        initial.history
+    );
+    gui.manager.disconnect(&gui.connection_id).await.unwrap();
+    assert!(Store::snapshot(&host, t).await.is_err());
+}

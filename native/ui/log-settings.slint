@@ -1,0 +1,22 @@
+import { VerticalBox, HorizontalBox, Button, CheckBox } from "std-widgets.slint";
+export component LogSettings inherits VerticalBox {
+    in property<bool> english;in property<bool> locked;in property<bool> saving;in property<bool> opening;in property<bool> inputs-enabled;
+    in property<string> directory-error;in property<string> save-error;
+    in property<color> text-color;in property<color> error-color;
+    callback open-directory();callback inputs(bool);
+    out property<bool> displayed-inputs:inputs-control.checked;
+    out property<float> inputs-x:(inputs-control.absolute-position.x+inputs-control.width/2)/1px;
+    out property<float> inputs-y:(inputs-control.absolute-position.y+inputs-control.height/2)/1px;
+    public function refresh(){inputs-control.checked=root.inputs-enabled;}
+    spacing:16px;padding:0px;
+    Text{text:root.english?"Logs":"日志";color:root.text-color;font-weight:700;}
+    Text{text:root.english?"Logs are retained for up to 15 days":"日志最多保留 15 天";color:root.text-color;wrap:word-wrap;}
+    Button{text:root.opening?(root.english?"Opening…":"正在打开…"):(root.english?"Open log folder":"打开日志目录");enabled:!root.locked&&!root.opening;clicked=>{root.open-directory();}}
+    if root.directory-error!="":Text{text:root.directory-error;color:root.error-color;wrap:word-wrap;}
+    HorizontalBox{Text{text:root.english?"Log MCP tool inputs":"记录 MCP 工具输入";color:root.text-color;wrap:word-wrap;horizontal-stretch:1;vertical-alignment:center;}
+        inputs-control:=CheckBox{text:"";accessible-label:root.english?"Log MCP tool inputs":"记录 MCP 工具输入";checked:root.inputs-enabled;enabled:!root.locked&&!root.saving;toggled=>{root.inputs(self.checked);}}
+    }
+    Text{text:root.english?"Log tool parameters such as commands and paths to the MCP audit log. File content is replaced by its length and SHA-256. Off by default.":"记录命令、路径等工具参数到 MCP 审计日志；文件正文仅记录长度和 SHA-256，默认关闭。";color:root.text-color;wrap:word-wrap;}
+    if root.saving:Text{text:root.english?"Saving…":"正在保存…";color:root.text-color;}
+    if root.save-error!="":Text{text:root.save-error;color:root.error-color;wrap:word-wrap;}
+}

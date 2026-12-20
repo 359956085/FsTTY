@@ -1,0 +1,67 @@
+// One delayed hint per panel, outside the clipped, recycled file rows.
+// Only the current owner can dismiss it when crossing adjacent cells.
+export component FileHint inherits Rectangle {
+    in property<bool> enabled;
+    in property<color> surface;
+    in property<color> foreground;
+    in property<color> accent;
+    private property<string> candidate;
+    private property<int> owner;
+    private property<length> anchor-x;
+    private property<length> anchor-y;
+    private property<length> anchor-height;
+    private property<bool> ready;
+    out property<string> shown: root.enabled && root.ready ? root.candidate : "";
+    public function clear() {
+        delay.running = false;
+        root.ready = false;
+        root.candidate = "";
+    }
+    public function leave(id: int) {
+        if root.owner == id { root.clear(); }
+    }
+    public function offer(id: int, label: string, left: length, top: length, h: length) {
+        if !root.enabled || label == "" { root.clear(); return; }
+        if root.owner == id && root.candidate == label { return; }
+        root.clear();
+        root.owner = id;
+        root.anchor-x = left - root.absolute-position.x;
+        root.anchor-y = top - root.absolute-position.y;
+        root.anchor-height = h;
+        root.candidate = label;
+        delay.running = true;
+    }
+    changed enabled => { root.clear(); }
+    changed width => { root.clear(); }
+    changed height => { root.clear(); }
+    delay := Timer {
+        running: false;
+        interval: 400ms;
+        triggered => { self.running = false; root.ready = true; }
+    }
+    // Plain paint items only. Do not intercept clicks, drag or wheel events.
+    if root.shown != "": Rectangle {
+        width: min(root.width - 16px, 520px, measure.preferred-width + 20px);
+        x: clamp(root.anchor-x, 8px, root.width - self.width - 8px);
+        property<length> below: root.anchor-y + root.anchor-height + 3px;
+        property<length> room: root.height - self.below - 4px;
+        property<bool> above: self.room < full.preferred-height + 14px && self.room < root.anchor-y - 7px;
+        height: min(full.preferred-height + 14px, self.above ? root.anchor-y - 7px : self.room);
+        y: self.above ? root.anchor-y - self.height - 3px : self.below;
+        background: root.surface.with-alpha(1);
+        border-width: 1px;
+        border-color: root.accent.with-alpha(0.65);
+        border-radius: 4px;
+        measure := Text { visible: false; text: root.shown; font-size: 12px; }
+        full := Text {
+            x: 9px; y: 7px;
+            width: parent.width - 18px;
+            height: parent.height - 14px;
+            text: root.shown;
+            color: root.foreground;
+            font-size: 12px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+}

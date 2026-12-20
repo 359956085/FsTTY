@@ -1,5 +1,14 @@
 //! Native host facade. Transport and security stay in the existing services.
+mod agent_setup;
+mod credentials;
 mod desktop;
+mod device;
+mod files;
+mod general;
+mod mcp_permissions;
+mod mcp_transport;
+mod policy_files;
+mod startup;
 mod tray;
 pub use crate::models::{
     AppError, AppSettings, ConnectResult, LocalSession, LocalShell, SshConnection,
@@ -48,7 +57,7 @@ impl NativeHost {
         &self,
         request: fstty_core::desktop_actions::Request,
     ) -> Result<fstty_core::desktop_actions::Outcome, AppError> {
-        desktop::perform(request).await
+        desktop::perform(request, self.state.log_directory.clone()).await
     }
 
     pub fn lightweight_preferences(&self) -> Result<(bool, bool), AppError> {
@@ -603,6 +612,7 @@ impl NativeHost {
     }
 
     pub async fn shutdown(&self) {
+        self.state.mcp_http_runtime.stop().await;
         let local = self.state.local_terminal_service.connection_ids();
         self.state.local_terminal_service.shutdown();
         for id in local {

@@ -147,10 +147,16 @@ pub async fn start_transfer_job(
     state: State<'_, AppState>,
     request: StartTransferJobRequest,
 ) -> Result<TransferJobSummary, AppError> {
+    let language = state
+        .settings_service
+        .lock()
+        .map_err(|_| AppError::Internal("设置服务锁定失败".to_owned()))?
+        .get()
+        .language;
     state
         .connection_manager
         .transfer_jobs()
-        .start(state.connection_manager.clone(), request)
+        .start_localized(state.connection_manager.clone(), request, language)
         .await
 }
 

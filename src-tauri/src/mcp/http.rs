@@ -1,7 +1,7 @@
 use super::{McpService, ToolRateLimit};
 use crate::mcp_transfer::McpTransferRuntime;
 use crate::models::AppError;
-use crate::services::AppState;
+use crate::services::RuntimeServices as AppState;
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
@@ -100,10 +100,11 @@ impl McpHttpRuntime {
 
     pub async fn start(
         &self,
-        state: AppState,
+        state: impl Into<AppState>,
         port: u16,
         bearer_token: String,
     ) -> Result<(), AppError> {
+        let state = state.into();
         let _transition = self.transition.lock().await;
         let existing = self.state.lock().await.running.as_ref().map(|running| {
             (

@@ -1,0 +1,34 @@
+import {VerticalBox,HorizontalBox,CheckBox,Button,ScrollView} from "std-widgets.slint";
+export struct AgentRow{index:int,label:string,installed:bool,selected:bool,detail:string,result:string,failed:bool}
+component ClientRow inherits Rectangle{
+ in property<int> observe-serial;changed observe-serial=>{root.observe(root.value.index,(check.absolute-position.x+check.width/2)/1px,(check.absolute-position.y+check.height/2)/1px,check.checked);}
+ in property<AgentRow> value;in property<bool> busy;in property<color> text-color;in property<color> error-color;in property<int> refresh-serial;in property<int> focus-index;in property<int> focus-serial;
+ callback select(int,bool);callback focused(int);callback observe(int,float,float,bool);
+ public function refresh(){check.checked=root.value.selected;root.observe(root.value.index,(check.absolute-position.x+check.width/2)/1px,(check.absolute-position.y+check.height/2)/1px,check.checked);}
+ changed value=>{root.refresh();}changed refresh-serial=>{root.refresh();}changed focus-serial=>{if root.focus-index==root.value.index+2{check.focus();}}
+ min-height:78px;VerticalBox{padding:4px;spacing:4px;HorizontalBox{check:=CheckBox{checked:root.value.selected;enabled:root.value.installed&&!root.busy;toggled=>{root.select(root.value.index,self.checked);}changed has-focus=>{if self.has-focus{root.focused(root.value.index+2);}}}Text{text:root.value.label;color:root.text-color;font-weight:700;vertical-alignment:center;horizontal-stretch:1;wrap:word-wrap;TouchArea{enabled:root.value.installed&&!root.busy;clicked=>{check.focus();root.select(root.value.index,!check.checked);}}}}Text{text:root.value.detail;color:root.text-color;wrap:word-wrap;}if root.value.result!="":Text{text:root.value.result;color:root.value.failed?root.error-color:root.text-color;wrap:word-wrap;}}
+}
+export component AgentSetupDialog inherits Rectangle{
+ in property<bool> english;in property<bool> http;in property<bool> busy;in property<bool> writing;in property<bool> can-configure;in property<bool> runtime-ready;in property<string> address;in property<string> error;in property<string> message;in property<[AgentRow]> rows;in property<color> text-color;in property<color> error-color;in property<color> surface;in property<color> accent;
+ callback close();callback refresh-request();callback configure();callback copy();callback select(int,bool);callback focused(int);
+ property<int> observe-serial;public function observe(){root.observe-serial+=1;}
+ property<int> refresh-serial;property<int> focus-index;property<int> focus-serial;
+ out property<float> list-left:clients.absolute-position.x/1px;out property<float> list-right:(clients.absolute-position.x+clients.width)/1px;out property<float> list-top:clients.absolute-position.y/1px;out property<float> list-bottom:(clients.absolute-position.y+clients.height)/1px;
+ out property<float> first-x;out property<float> first-y;out property<bool> first-selected;out property<bool> configure-enabled:configure.enabled;out property<bool> close-enabled:close.enabled;
+ public function refresh(){root.refresh-serial+=1;}
+ public function focus-action(i:int){root.focus-index=i;root.focus-serial+=1;if i>=2&&i<10{clients.content-y=clamp(-(i - 2)*100px,-max(0px,clients.content-height - clients.height),0px);}else if i==0{close.focus();}else if i==1{refresh.focus();}else if i==10{copy.focus();}else if i==11{configure.focus();}else{cancel.focus();}}
+ background:root.surface;border-color:root.accent;border-width:1px;border-radius:6px;
+ VerticalBox{padding:16px;spacing:12px;
+  HorizontalBox{Text{text:root.http?(root.english?"Configure local Agents · HTTP":"配置本地 Agent · HTTP"):(root.english?"Configure local Agents · STDIO":"配置本地 Agent · STDIO");font-size:20px;font-weight:700;color:root.text-color;wrap:word-wrap;horizontal-stretch:1;}close:=Button{text:"×";enabled:!root.writing;clicked=>{root.close();}changed has-focus=>{if self.has-focus{root.focused(0);}}}}
+  Text{text:root.english?"Select installed clients. Configure updates their FsTTY MCP entry and global guide, preserves other settings, and reports each result.":"选择已安装的客户端。配置会更新其 FsTTY MCP 条目和全局使用指南，保留其他设置，并分别报告结果。";color:root.text-color;wrap:word-wrap;}
+  if root.http:Text{text:root.address+" · "+(root.english?"Enables HTTP only. Client files contain a bearer token; the FsTTY service must remain running. The HTTP listener is available on all interfaces—use your firewall to control access.":"仅启用 HTTP。客户端文件包含访问令牌，需保持 FsTTY 服务运行。HTTP 监听所有网络接口，请通过防火墙控制访问。");color:root.text-color;wrap:word-wrap;}
+  if !root.http&&!root.runtime-ready&&!root.busy:Text{text:root.english?"No prepared STDIO runtime. Prepare it with the existing desktop app; this native preview does not replace installed runtimes.":"尚无已准备的 STDIO 运行时。请先用现有桌面版准备；原生预览不替换已安装的运行时。";color:root.text-color;wrap:word-wrap;}
+  if root.busy:Text{text:root.writing?(root.english?"Configuring selected clients…":"正在配置所选客户端…"):(root.english?"Reading…":"正在读取…");color:root.text-color;}
+  clients:=ScrollView{min-height:100px;vertical-stretch:1;VerticalBox{padding:0px;spacing:8px;for row in root.rows:ClientRow{observe-serial:root.observe-serial;value:row;busy:root.busy;text-color:root.text-color;error-color:root.error-color;refresh-serial:root.refresh-serial;focus-index:root.focus-index;focus-serial:root.focus-serial;select(i,v)=>{root.select(i,v);}focused(i)=>{root.focused(i);}observe(i,x,y,v)=>{if i==0{root.first-x=x;root.first-y=y;root.first-selected=v;}}}}}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  if root.message!="":Text{text:root.message;color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english?"Invalid or concurrently changed files are left untouched. Completed changes remain if another client fails. Cursor and Trae guides must be added manually; configuration copies the guide when this dialog is still visible.":"无法解析或被其他程序改动的文件不覆盖。其他客户端失败时，已完成的修改仍保留。Cursor 与 Trae 的指南需手动添加；配置完成且此窗口仍可见时会复制指南。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{refresh:=Button{text:root.english?"Detect again":"重新检测";enabled:!root.busy;clicked=>{root.refresh-request();}changed has-focus=>{if self.has-focus{root.focused(1);}}}copy:=Button{text:root.english?"Copy Agent guide":"复制 Agent 使用指南";enabled:!root.busy;clicked=>{root.copy();}changed has-focus=>{if self.has-focus{root.focused(10);}}}}
+  HorizontalBox{cancel:=Button{text:root.english?"Close":"关闭";enabled:!root.writing;clicked=>{root.close();}changed has-focus=>{if self.has-focus{root.focused(12);}}}configure:=Button{text:root.english?"Configure selected clients":"配置所选客户端";enabled:root.can-configure&&!root.busy;clicked=>{root.configure();}changed has-focus=>{if self.has-focus{root.focused(11);}}}}
+ }
+}

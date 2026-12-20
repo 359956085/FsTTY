@@ -464,6 +464,10 @@ impl Ui {
             }
             return true;
         }
+        // Arrow keys belong to the grip. Enter must not apply a command here.
+        if ui.get_history_grip_focused() {
+            return false;
+        }
         if code == "ArrowUp" || code == "ArrowDown" {
             self.navigate(ui, if code == "ArrowUp" { -1 } else { 1 });
             return true;

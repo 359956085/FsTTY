@@ -33,6 +33,39 @@ function setup() {
 }
 
 describe("后台传输订阅", () => {
+  it("下载取消后保留未清理的临时文件路径", async () => {
+    const { subscription, runtime } = setup();
+    const message = "本地临时文件清理未确认 C:\\Downloads\\.fstty-test.part";
+    await subscription.apply({ ...job, direction: "download", state: "cancelled", message });
+    expect(runtime().error).toBe(message);
+    expect(runtime().transfer).toMatchObject({ state: "cancelled", downloaded: 0, failed: 0 });
+  });
+
+  it.each(["completed", "cancelled"] as const)("上传任务 %s 后保留远端备份提示", async (state) => {
+    const { subscription, runtime } = setup();
+    const message = "远程备份清理未确认 /tree/.fstty-test.bak";
+    await subscription.apply({ ...job, state, uploaded: 1, message });
+    expect(runtime().error).toBe(message);
+    expect(runtime().transfer).toMatchObject({ state, uploaded: 1, failed: 0 });
+  });
+
+  it("批量下载在首个文件结束前保留零进度并允许处理冲突", async () => {
+    const { subscription, runtime, onConflict } = setup();
+    const batch: TransferJobSummary = {
+      ...job, direction: "download", batchIndex: 0, phase: "scanning", state: "running",
+    };
+    await subscription.apply(batch);
+    await subscription.apply({
+      ...batch, phase: "transferring", state: "waitingForConflict", conflictId: "first",
+      skipped: 1, totalFiles: 2, totalDirectories: 1, activeCount: 1, queuedCount: 1,
+    });
+    expect(onConflict).toHaveBeenCalledOnce();
+    expect(runtime().transfer).toMatchObject({ batchIndex: 0, skipped: 1, batchTotal: 2 });
+    await subscription.apply({ ...batch, batchIndex: 1, downloaded: 1 });
+    await subscription.apply(batch);
+    expect(runtime().transfer).toMatchObject({ batchIndex: 1, downloaded: 1 });
+  });
+
   it("批量下载传递队列状态，完成其他文件时不会重复确认同一冲突", async () => {
     const { subscription, runtime, onConflict } = setup();
     const batch: TransferJobSummary = {

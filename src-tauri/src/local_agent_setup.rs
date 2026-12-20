@@ -1,7 +1,6 @@
 use crate::mcp_runtime::{self, McpStdioLaunchSpec};
 use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use jsonc_parser::{json, ParseOptions};
-use serde::{Deserialize, Serialize};
 use serde_json::{json as serde_json_value, Map, Value};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -21,13 +20,10 @@ pub use installation::repair_installation_paths;
 const PROMPT_BEGIN: &str = "<!-- fstty:begin -->";
 const PROMPT_END: &str = "<!-- fstty:end -->";
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalAgentTransport {
-    #[default]
-    Stdio,
-    Http,
-}
+pub use fstty_core::agent_setup::{
+    LocalAgentCapability, LocalAgentConfigureResult, LocalAgentSetupState, LocalAgentStepStatus,
+    LocalAgentTarget, LocalAgentTransport,
+};
 
 enum LocalAgentConnection<'a> {
     Stdio(&'a McpStdioLaunchSpec),
@@ -41,56 +37,6 @@ impl LocalAgentConnection<'_> {
             Self::Http(config) => http::inspect(home, config, target),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalAgentTarget {
-    Codex,
-    Claude,
-    Cursor,
-    VsCode,
-    GeminiCli,
-    OpenCode,
-    Trae,
-    TraeCn,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalAgentSetupState {
-    NotDetected,
-    Missing,
-    Current,
-    Outdated,
-    Invalid,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalAgentCapability {
-    pub target: LocalAgentTarget,
-    pub installed: bool,
-    pub state: LocalAgentSetupState,
-    pub detail: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalAgentStepStatus {
-    Configured,
-    Current,
-    ManualRequired,
-    Failed,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalAgentConfigureResult {
-    pub target: LocalAgentTarget,
-    pub mcp_status: LocalAgentStepStatus,
-    pub prompt_status: LocalAgentStepStatus,
-    pub message: Option<String>,
 }
 
 pub fn inspect_local_agent_setup(
@@ -1068,6 +1014,36 @@ fn user_home_directory() -> Result<PathBuf, String> {
     home.map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| "无法获取当前用户目录".to_owned())
+}
+
+/// Existing checked writers, with roots supplied only by the platform service. No executable preparation.
+pub(crate) fn inspect_at(
+    home: &Path,
+    app_data: &Path,
+    http: Option<LocalAgentHttpConfig>,
+) -> Vec<LocalAgentCapability> {
+    let launch = mcp_runtime::launch_spec(app_data);
+    let connection = match http.as_ref() {
+        Some(h) => LocalAgentConnection::Http(h),
+        None => LocalAgentConnection::Stdio(&launch),
+    };
+    inspect_with_home(home, &connection)
+}
+pub(crate) fn configure_at(
+    home: &Path,
+    launch: Option<&McpStdioLaunchSpec>,
+    targets: Vec<LocalAgentTarget>,
+    prompt: &str,
+    http: Option<LocalAgentHttpConfig>,
+) -> Vec<LocalAgentConfigureResult> {
+    let connection = match http.as_ref() {
+        Some(h) => LocalAgentConnection::Http(h),
+        None => LocalAgentConnection::Stdio(launch.expect("validated STDIO launch")),
+    };
+    configure_with_home(home, &connection, targets, prompt)
+}
+pub(crate) fn native_home() -> Result<PathBuf, String> {
+    user_home_directory()
 }
 
 #[cfg(test)]

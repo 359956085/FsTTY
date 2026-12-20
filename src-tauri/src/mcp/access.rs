@@ -1,6 +1,6 @@
 use super::{result::business_error, MAX_COMMAND_BYTES};
 use crate::models::{AppError, AppSettings, Language, McpGroupPermission, StoredSession};
-use crate::services::AppState;
+use crate::services::RuntimeServices as AppState;
 use rmcp::ErrorData as McpError;
 use serde_json::{json, Value};
 use std::fmt::{Display, Formatter};

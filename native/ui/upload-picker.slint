@@ -1,0 +1,162 @@
+import {VerticalBox,HorizontalBox,LineEdit,Button,ScrollView,CheckBox} from "std-widgets.slint";
+import {FileHint} from "file-hint.slint";
+import {FileRow,FileListScope} from "files.slint";
+import {WorkMenuItem} from "workspace-menu.slint";
+export component UploadPicker inherits Rectangle {
+ in property<bool> english;in property<bool> loading;in property<bool> busy;in property<color> surface;in property<color> text-color;in property<color> accent;
+ in property<[FileRow]> rows;in property<[FileRow]> basket;in property<[WorkMenuItem]> locations;in property<string> remote;in property<string> error;in property<string> directory;in property<bool> truncated;in property<int> active;
+ in-out property<string> path;
+ callback cancel();callback submit();callback navigate(string);callback up();callback refresh();callback select(string,string,bool,bool);callback enter(string,string);callback remove(string);callback clear();
+ in property<bool> opened;
+ out property<string> hint-text: hint.shown;
+ changed offset-y => { hint.clear(); }
+ changed directory => { hint.clear(); }
+ changed basket => { hint.clear(); }
+ // Fluent paints a 14px scrollbar inside the viewport, over the row actions.
+ private property<length> basket-row-height: 28px;
+ private property<length> basket-extent: root.basket.length * root.basket-row-height;
+ private property<length> basket-limit: max(0px, root.basket-extent - selected.visible-height);
+ private property<length> basket-width: selected.visible-width - (root.basket-limit > 0px ? 14px : 0px);
+ out property<length> basket-x: selected.absolute-position.x;
+ out property<length> basket-y: selected.absolute-position.y;
+ out property<length> basket-offset: selected.content-y;
+ out property<length> basket-right: selected.absolute-position.x + selected.visible-width;
+ out property<length> remove-right: selected.absolute-position.x + root.basket-width - 4px;
+ public function reveal-choice(index: int) {
+  if index >= 0 && index < root.basket.length {
+   selected.content-y = clamp(selected.content-y,
+     -min(root.basket-limit, index * root.basket-row-height),
+     -max(0px, (index + 1) * root.basket-row-height - selected.visible-height));
+  } else {
+   selected.content-y = clamp(selected.content-y, -root.basket-limit, 0px);
+  }
+ }
+ out property<float> rows-x:scroll.absolute-position.x/1px;out property<float> rows-y:scroll.absolute-position.y/1px;
+ private property<int> first-row:clamp(floor(-scroll.content-y / 32px) - 1,0,root.rows.length);
+ out property<int> rendered-rows:min(root.rows.length - root.first-row,ceil(scroll.visible-height / 32px) + 2);
+ out property<float> rows-height:scroll.visible-height / 1px;
+ in-out property<length> offset-y <=> scroll.content-y;
+ public function reset-scroll(){scroll.content-y=0px;scroll.content-x=0px;}
+ public function focus-path(){path-input.focus();}public function focus-list(){keys.focus();}
+ out property<bool> list-focused:keys.has-focus;
+ out property<int> page-rows: keys.page-rows;
+ public function reveal-active(){keys.reveal-active();}
+ background:root.surface;border-color:root.accent.with-alpha(0.5);border-width:1px;border-radius:6px;
+ VerticalBox{padding:14px;spacing:8px;
+  HorizontalBox{height:32px;Text{height:parent.height;vertical-alignment:center;text:root.english?"Upload files and folders":"上传文件与文件夹";font-size:18px;font-weight:600;color:root.text-color;horizontal-stretch:1;}Button{text:"×";enabled:!root.busy;clicked=>{root.cancel();}}}
+  Text{text:(root.english?"Remote destination: ":"远端目标：")+root.remote;color:root.text-color;overflow:elide;}
+  HorizontalBox{height:32px;spacing:6px;Button{text:"↑";enabled:!root.busy;clicked=>{root.up();}}path-input:=LineEdit{min-width:0px;text<=>root.path;enabled:!root.busy;accepted=>{root.navigate(self.text);}}Button{text:root.english?"Refresh":"刷新";enabled:!root.busy;clicked=>{root.refresh();}}}
+  Text{text:root.directory;color:root.text-color.with-alpha(0.7);overflow:elide;font-size:11px;}
+  HorizontalBox{spacing:8px;
+   ScrollView{width:116px;content-height:root.locations.length*32px;for item[i] in root.locations:Button{x:0px;y:i*32px;height:30px;width:112px;text:item.label;enabled:!root.busy;clicked=>{root.navigate(item.token);}}}
+   keys:=FileListScope{
+    active-index:root.active; row-count:root.rows.length; row-height:32px;
+    visible-extent:scroll.visible-height; scroll-offset <=> scroll.content-y;
+    VerticalBox{padding:0px;spacing:0px;
+     Rectangle{height:28px;clip:true;
+      Rectangle{x:scroll.content-x;width:scroll.content-width;height:parent.height;
+       Text{x:38px;width:parent.width - 355px;height:parent.height;vertical-alignment:center;text:root.english?"Name":"名称";color:root.text-color;}
+       Text{x:parent.width - 309px;width:84px;height:parent.height;vertical-alignment:center;text:root.english?"Type":"类型";color:root.text-color;}
+       Text{x:parent.width - 225px;width:80px;height:parent.height;vertical-alignment:center;text:root.english?"Size":"大小";color:root.text-color;}
+       Text{x:parent.width - 145px;width:145px;height:parent.height;vertical-alignment:center;text:root.english?"Modified":"修改时间";color:root.text-color;}
+      }
+     }
+     scroll:=ScrollView{content-width:max(600px,self.visible-width);content-height:root.rows.length*32px;
+      for slot in root.rendered-rows:visible-row:=Rectangle{
+       property<int> index: root.first-row + slot;
+       property<FileRow> entry: root.rows[self.index];
+       x:0px;y:self.index*32px;height:32px;width:scroll.content-width;background:visible-row.entry.selected?root.accent.with-alpha(0.18):transparent;border-width:self.index==root.active&&keys.has-focus?1px:0px;border-color:root.accent.with-alpha(0.6);
+       name-cell:=Text{x:38px;width:parent.width - 355px;height:32px;text:visible-row.entry.name;color:root.text-color;overflow:elide;vertical-alignment:center;}
+       Text{x:parent.width - 309px;width:84px;height:32px;text:visible-row.entry.link?(root.english?"Skipped":"跳过"):visible-row.entry.directory?(root.english?"Folder":"文件夹"):(root.english?"File":"文件");color:root.text-color;vertical-alignment:center;}
+       Text{x:parent.width - 225px;width:80px;height:32px;text:visible-row.entry.size;color:root.text-color;vertical-alignment:center;}
+       time-cell:=Text{x:parent.width - 145px;width:145px;height:32px;text:visible-row.entry.modified;overflow:elide;color:root.text-color;vertical-alignment:center;}
+       CheckBox{x:2px;y:2px;width:32px;height:28px;checked:visible-row.entry.selected;enabled:!root.busy&&!root.loading&&!visible-row.entry.link;toggled=>{root.focus-list();root.select(visible-row.entry.path,visible-row.entry.token,true,false);}}
+       touch:=TouchArea{enabled:!root.busy&&!root.loading&&!visible-row.entry.link;property<string> press-path;property<string> press-token;property<bool> ctrl;property<bool> shift;property<bool> left;property<string> last-path;property<string> last-token;property<bool> completed;property<bool> double-allowed;
+        changed has-hover => { if !self.has-hover { hint.leave(visible-row.index + 1); } }
+        pointer-event(e)=>{
+         if e.kind==PointerEventKind.move {
+          if !self.pressed && self.mouse-x >= name-cell.x && self.mouse-x < name-cell.x + name-cell.width && name-cell.preferred-width > name-cell.width {
+           hint.offer(visible-row.index + 1, name-cell.text, name-cell.absolute-position.x, name-cell.absolute-position.y, name-cell.height);
+          } else if !self.pressed && self.mouse-x >= time-cell.x && self.mouse-x < time-cell.x + time-cell.width && time-cell.preferred-width > time-cell.width {
+           hint.offer(visible-row.index + 1, time-cell.text, time-cell.absolute-position.x, time-cell.absolute-position.y, time-cell.height);
+          } else { hint.clear(); }
+         }
+         if e.kind==PointerEventKind.down {
+          hint.clear();
+          self.press-path=visible-row.entry.path;
+          self.press-token=visible-row.entry.token;
+          self.left=e.button==PointerEventButton.left;
+          self.ctrl=self.mouse-x<34px||e.modifiers.control||e.modifiers.meta;
+          self.shift=self.mouse-x>=34px&&e.modifiers.shift;
+          self.double-allowed=self.completed && self.last-path==self.press-path
+            && self.last-token==self.press-token && !self.ctrl && !self.shift;
+          self.completed=false;
+         }
+         if e.kind==PointerEventKind.cancel {
+          self.left=false;self.completed=false;self.double-allowed=false;
+         }
+         // Slint delivers clicked, optional double-clicked, then up. A folder
+         // double click consumes its second release instead of selecting twice.
+         if e.kind==PointerEventKind.up && e.button==PointerEventButton.left {
+          if self.left && self.completed {
+           root.select(self.press-path,self.press-token,self.ctrl,self.shift);
+           self.completed=!self.ctrl && !self.shift;
+           self.last-path=self.press-path;self.last-token=self.press-token;
+          }
+          self.left=false;
+         }
+        }
+        clicked=>{
+         if self.left && self.press-path==visible-row.entry.path && self.press-token==visible-row.entry.token {
+          root.focus-list();
+          self.completed=true;
+         }
+        }
+        double-clicked=>{
+         if self.left && self.double-allowed && self.completed && visible-row.entry.directory {
+          self.completed=false;
+          root.enter(self.press-path,self.press-token);
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+  if root.loading:Text{text:root.english?"Loading directory…":"正在读取目录…";color:root.text-color;}
+  if root.truncated:Text{text:root.english?"Only the first 10,000 entries are shown.":"仅显示前 10,000 个项目。";color:root.text-color;}
+  HorizontalBox{height:32px;Text{height:parent.height;vertical-alignment:center;text:(root.english?"Selected: ":"已选择：")+root.basket.length;color:root.text-color;horizontal-stretch:1;}Button{text:root.english?"Clear":"清空";enabled:!root.busy&&root.basket.length>0;clicked=>{root.clear();}}}
+  selected:=ScrollView {
+   height:86px; content-width:self.visible-width; content-height:root.basket-extent;
+   horizontal-scrollbar-policy:always-off;
+   changed content-y => { hint.clear(); }
+   for item[i] in root.basket:Rectangle {
+    x:0px; y:i*root.basket-row-height;height:root.basket-row-height;width:root.basket-width;
+    path-cell:=Text{x:0px;width:parent.width - 40px;height:28px;text:item.path;color:root.text-color;overflow:elide;vertical-alignment:center;}
+    TouchArea {
+     x:path-cell.x;width:path-cell.width;height:path-cell.height;
+     changed has-hover => {
+      if self.has-hover && path-cell.preferred-width > path-cell.width {
+       hint.offer(-i - 1, path-cell.text, path-cell.absolute-position.x, path-cell.absolute-position.y, path-cell.height);
+      } else { hint.leave(-i - 1); }
+     }
+    }
+    Button {
+     x:parent.width - self.width - 4px; width:32px; height:26px;
+     text:"×"; enabled:!root.busy;
+     accessible-label:(root.english ? "Remove " : "移除 ")+item.path;
+     changed has-focus => { if self.has-focus { root.reveal-choice(i); } }
+     clicked => { root.remove(item.path); }
+    }
+   }
+  }
+  if root.error!="":Text{text:root.error;color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{height:32px;Rectangle{horizontal-stretch:1;}Button{text:root.english?"Cancel":"取消";enabled:!root.busy;clicked=>{root.cancel();}}Button{text:(root.english?"Upload (":"上传（")+root.basket.length+(root.english?")":"）");enabled:!root.busy&&!root.loading&&root.basket.length>0;clicked=>{root.submit();}}}
+ }
+ hint:=FileHint {
+  width:parent.width; height:parent.height;
+  enabled:root.opened && !root.busy && !root.loading;
+  surface:root.surface;foreground:root.text-color;accent:root.accent;
+ }
+}

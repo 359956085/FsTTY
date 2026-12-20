@@ -4,6 +4,50 @@ use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 
 const MAX_DOWNLOAD_FILES: usize = 10_000;
 type DownloadTarget = (String, String);
+type PlannedDownload = (String, String, u64);
+
+/// Indexed by queue position, which stays stable across overwrite retries.
+/// Keep the exact sums even when they exceed the public u64 byte counters.
+#[derive(Default)]
+pub(super) struct BatchProgress {
+    files: Vec<(u64, u64)>,
+    transferred: u128,
+    total: u128,
+}
+
+impl BatchProgress {
+    fn new(sizes: impl Iterator<Item = u64>) -> Self {
+        let files: Vec<_> = sizes.map(|size| (0, size)).collect();
+        Self {
+            total: files.iter().map(|&(_, size)| u128::from(size)).sum(),
+            files,
+            transferred: 0,
+        }
+    }
+
+    fn record(&mut self, index: usize, bytes: u64, size: u64) {
+        let (previous, planned) = &mut self.files[index];
+        if bytes < *previous {
+            return;
+        }
+        // Open-time attributes supersede the scan. Unknown or growing files
+        // must still account for every byte received.
+        let size = size.max(bytes);
+        self.transferred += u128::from(bytes - *previous);
+        self.total = self.total - u128::from(*planned) + u128::from(size);
+        (*previous, *planned) = (bytes, size);
+    }
+
+    fn skip(&mut self, index: usize) {
+        let (bytes, _) = self.files[index];
+        self.record(index, bytes, bytes);
+    }
+
+    fn publish(&self, summary: &mut TransferJobSummary) {
+        summary.transferred_bytes = u64::try_from(self.transferred).unwrap_or(u64::MAX);
+        summary.total_bytes = u64::try_from(self.total).unwrap_or(u64::MAX);
+    }
+}
 
 pub(super) fn download_targets(
     remote_paths: &[String],
@@ -77,16 +121,42 @@ pub(super) async fn acquire_download_slot(
     job: &TransferJob,
     slots: Arc<Semaphore>,
 ) -> Option<OwnedSemaphorePermit> {
-    if job.cancelled.load(Ordering::Acquire) {
+    if job.cancellation.is_cancelled() {
         return None;
     }
     let permit = tokio::select! {
         _ = job.cancellation.cancelled() => return None,
         permit = slots.acquire_owned() => permit.ok()?,
     };
-    if job.cancelled.load(Ordering::Acquire) {
+    if job.cancellation.is_cancelled() {
         return None;
     }
+    Some(permit)
+}
+
+// The file stays assigned to its worker while the prompt is open. Once the
+// user accepts, show it as queued if another connection took the free slot.
+pub(super) async fn reserve_overwrite(
+    job: &TransferJob,
+    slots: Arc<Semaphore>,
+) -> Option<OwnedSemaphorePermit> {
+    if job.cancellation.is_cancelled() {
+        return None;
+    }
+    if let Ok(permit) = slots.clone().try_acquire_owned() {
+        return Some(permit);
+    }
+    job.update(|s| {
+        s.active_count -= 1;
+        s.queued_count += 1;
+    })
+    .await;
+    let permit = acquire_download_slot(job, slots).await?;
+    job.update(|s| {
+        s.queued_count -= 1;
+        s.active_count += 1;
+    })
+    .await;
     Some(permit)
 }
 
@@ -94,18 +164,22 @@ pub(super) enum DownloadOutcome {
     Downloaded,
     Skipped,
     Failed(String),
+    CleanupRequired { cancelled: bool, message: String },
     Cancelled,
 }
 
 pub(super) async fn run_download_queue<F, Fut>(
     job: Arc<TransferJob>,
     slots: Arc<Semaphore>,
-    targets: Vec<DownloadTarget>,
+    targets: Vec<PlannedDownload>,
     download: F,
 ) where
-    F: Fn(usize, String, String) -> Fut + Send + Sync + 'static,
+    F: Fn(usize, DownloadTarget, OwnedSemaphorePermit) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = DownloadOutcome> + Send,
 {
+    let progress = BatchProgress::new(targets.iter().map(|t| t.2));
+    job.update(|s| progress.publish(s)).await;
+    *job.batch_progress.lock().await = progress;
     let queue = Arc::new(Mutex::new(
         targets.into_iter().enumerate().collect::<VecDeque<_>>(),
     ));
@@ -118,11 +192,11 @@ pub(super) async fn run_download_queue<F, Fut>(
         let download = download.clone();
         workers.spawn(async move {
             loop {
-                let Some(_permit) = acquire_download_slot(&job, slots.clone()).await else {
+                let Some((index, (remote_path, local_path, _))) = queue.lock().await.pop_front()
+                else {
                     return;
                 };
-                let Some((index, (remote_path, local_path))) = queue.lock().await.pop_front()
-                else {
+                let Some(permit) = acquire_download_slot(&job, slots.clone()).await else {
                     return;
                 };
                 let name = remote_file_name(&remote_path);
@@ -134,27 +208,40 @@ pub(super) async fn run_download_queue<F, Fut>(
                     }
                 })
                 .await;
-                let outcome = if job.cancelled.load(Ordering::Acquire) {
+                let outcome = if job.cancellation.is_cancelled() {
                     DownloadOutcome::Cancelled
                 } else {
-                    download(index, remote_path, local_path).await
+                    download(index, (remote_path, local_path), permit).await
                 };
+                let mut progress = job.batch_progress.lock().await;
                 job.update(|summary| {
-                    summary.active_count = summary.active_count.saturating_sub(1);
-                    summary.details.processed_items += 1;
                     match outcome {
                         DownloadOutcome::Downloaded => summary.downloaded += 1,
-                        DownloadOutcome::Skipped => summary.skipped += 1,
+                        DownloadOutcome::Skipped => {
+                            progress.skip(index);
+                            progress.publish(summary);
+                            summary.skipped += 1;
+                        }
+                        DownloadOutcome::CleanupRequired { cancelled, message } => {
+                            record_recovery_notice(summary, format!("{name}: {message}"));
+                            if cancelled {
+                                return;
+                            }
+                            summary.failed += 1;
+                        }
                         DownloadOutcome::Failed(error) => {
                             summary.failed += 1;
                             summary
                                 .message
                                 .get_or_insert_with(|| format!("{name}: {error}"));
                         }
-                        DownloadOutcome::Cancelled => {}
+                        // A cancelled file may still be queued for retry.
+                        // finish_cancelled resets both counters after all workers exit.
+                        DownloadOutcome::Cancelled => return,
                     }
-                    summary.batch_index =
-                        (summary.downloaded + summary.skipped + summary.failed).max(1);
+                    summary.active_count -= 1;
+                    summary.details.processed_items += 1;
+                    summary.batch_index += 1;
                 })
                 .await;
             }
@@ -164,9 +251,7 @@ pub(super) async fn run_download_queue<F, Fut>(
     while let Some(result) = workers.join_next().await {
         if let Err(error) = result {
             worker_failed = true;
-            job.cancelled.store(true, Ordering::Release);
             job.cancellation.cancel();
-            job.decision_notify.notify_one();
             job.update(|summary| {
                 summary.failed += 1;
                 summary.message = Some(format!("下载任务异常：{error}"));
@@ -174,7 +259,7 @@ pub(super) async fn run_download_queue<F, Fut>(
             .await;
         }
     }
-    if job.cancelled.load(Ordering::Acquire) && !worker_failed {
+    if !worker_failed && job.interrupted_batch().await {
         finish_cancelled(&job).await;
     } else {
         job.update(|summary| {
@@ -191,17 +276,22 @@ pub(super) async fn run_download_queue<F, Fut>(
                 TransferJobState::Completed
             };
             if summary.skipped > 0 || summary.failed > 0 {
-                summary.message = Some(format!(
-                    "下载结束：成功 {}，跳过 {}，失败 {}{}",
-                    summary.downloaded,
-                    summary.skipped,
-                    summary.failed,
-                    summary
-                        .message
-                        .as_ref()
-                        .map(|message| format!("；{message}"))
-                        .unwrap_or_default()
-                ));
+                let counts = if job.english {
+                    format!(
+                        "Downloaded {} · Skipped {} · Failed {}",
+                        summary.downloaded, summary.skipped, summary.failed
+                    )
+                } else {
+                    format!(
+                        "下载结束：成功 {}，跳过 {}，失败 {}",
+                        summary.downloaded, summary.skipped, summary.failed
+                    )
+                };
+                summary.message = Some(match summary.message.take() {
+                    Some(message) if job.english => format!("{counts}\n{message}"),
+                    Some(message) => format!("{counts}；{message}"),
+                    None => counts,
+                });
             }
         })
         .await;
@@ -213,13 +303,26 @@ pub(super) async fn download_one(
     job: Arc<TransferJob>,
     connection_id: String,
     index: usize,
-    remote_path: String,
-    local_path: String,
+    (remote_path, local_path): DownloadTarget,
+    root: std::path::PathBuf,
+    mut permit: OwnedSemaphorePermit,
 ) -> DownloadOutcome {
-    let mut overwrite = false;
+    let mut guard = DownloadGuard::default();
+    let Some(relative) = Path::new(&local_path)
+        .parent()
+        .and_then(|p| p.strip_prefix(&root).ok())
+    else {
+        return DownloadOutcome::Failed("本地目标越界".into());
+    };
     loop {
-        if job.cancelled.load(Ordering::Acquire) {
+        if job.cancellation.is_cancelled() {
             return DownloadOutcome::Cancelled;
+        }
+        // A directory can change while the user decides or a retry is queued.
+        if let Err(e) =
+            crate::services::local_files::resolve_download_directory(&root, relative, false).await
+        {
+            return DownloadOutcome::Failed(e.to_string());
         }
         let transfer_id = Uuid::new_v4().to_string();
         job.batch_transfers
@@ -232,19 +335,27 @@ pub(super) async fn download_one(
                 &connection_id,
                 &transfer_id,
                 &remote_path,
+                relative.components().count().max(1),
                 &local_path,
-                overwrite,
+                &mut guard,
                 reporter,
             )
             .await;
         let _ = task.await;
         job.batch_transfers.lock().await.remove(&transfer_id);
-        if job.cancelled.load(Ordering::Acquire) {
-            return DownloadOutcome::Cancelled;
-        }
         match result {
-            Ok(()) => return DownloadOutcome::Downloaded,
-            Err(AppError::Conflict(_)) if !overwrite => {
+            Ok(TransferOutcome::Committed) => return DownloadOutcome::Downloaded,
+            Ok(TransferOutcome::CleanupRequired(notice)) => {
+                return DownloadOutcome::CleanupRequired {
+                    cancelled: notice.cancelled(),
+                    message: notice.message(job.english),
+                };
+            }
+            Ok(TransferOutcome::Cancelled) => return DownloadOutcome::Cancelled,
+            Err(_) if job.cancellation.is_cancelled() => return DownloadOutcome::Cancelled,
+            Err(AppError::Conflict(_)) if !guard.overwrite => {
+                let slots = permit.semaphore().clone();
+                drop(permit);
                 let decision = resolve_batch_conflict(
                     &manager,
                     &job,
@@ -254,13 +365,15 @@ pub(super) async fn download_one(
                 )
                 .await;
                 match decision {
-                    TransferConflictDecision::Overwrite => overwrite = true,
-                    TransferConflictDecision::Skip => return DownloadOutcome::Skipped,
-                    TransferConflictDecision::Cancel => {
-                        job.cancelled.store(true, Ordering::Release);
-                        job.cancellation.cancel();
-                        return DownloadOutcome::Cancelled;
+                    TransferConflictDecision::Overwrite => {
+                        let Some(next) = reserve_overwrite(&job, slots).await else {
+                            return DownloadOutcome::Cancelled;
+                        };
+                        permit = next;
+                        guard.overwrite = true;
                     }
+                    TransferConflictDecision::Skip => return DownloadOutcome::Skipped,
+                    TransferConflictDecision::Cancel => return DownloadOutcome::Cancelled,
                 }
             }
             Err(error) => return DownloadOutcome::Failed(error.to_string()),
@@ -277,7 +390,7 @@ async fn resolve_batch_conflict(
 ) -> TransferConflictDecision {
     // 同一批次一次只展示一个覆盖确认；其他文件仍可继续下载。
     let _conflict = job.batch_conflict.lock().await;
-    if job.cancelled.load(Ordering::Acquire) {
+    if job.cancellation.is_cancelled() {
         return TransferConflictDecision::Cancel;
     }
     job.update(|summary| {
@@ -287,6 +400,10 @@ async fn resolve_batch_conflict(
     })
     .await;
     let decision = wait_for_conflict_decision(manager, job, connection_id).await;
+    if matches!(decision, TransferConflictDecision::Cancel) {
+        // Wake queued retries before permitting another worker to show a prompt.
+        job.cancellation.cancel();
+    }
     job.update(|summary| {
         summary.conflict_id = None;
     })
@@ -321,45 +438,12 @@ async fn apply_batch_progress(job: &TransferJob, transfer_id: &str, event: Trans
     let Some(index) = job.batch_transfers.lock().await.get(transfer_id).copied() else {
         return;
     };
-    let (bytes, total, cancelled) = match event {
-        TransferEvent::Progress {
-            transferred_bytes,
-            total_bytes,
-            ..
-        }
-        | TransferEvent::Completed {
-            transferred_bytes,
-            total_bytes,
-            ..
-        } => (transferred_bytes, total_bytes, false),
-        TransferEvent::Cancelled {
-            transferred_bytes,
-            total_bytes,
-            ..
-        } => (transferred_bytes, total_bytes, true),
-    };
-    if cancelled {
-        job.cancelled.store(true, Ordering::Release);
-        job.cancellation.cancel();
-        job.decision_notify.notify_one();
-    }
+    let (bytes, total) = progress_bytes(event);
     let mut progress = job.batch_progress.lock().await;
-    let current = progress.entry(index).or_default();
-    current.0 = current.0.max(bytes);
-    current.1 = total;
-    let (bytes, total) = progress.values().fold(
-        (0_u64, 0_u64),
-        |(bytes, total), (file_bytes, file_total)| {
-            (
-                bytes.saturating_add(*file_bytes),
-                total.saturating_add(*file_total),
-            )
-        },
-    );
+    progress.record(index, bytes, total);
     job.update(|summary| {
         if !summary.state.is_terminal() {
-            summary.transferred_bytes = bytes;
-            summary.total_bytes = total;
+            progress.publish(summary);
         }
     })
     .await;
@@ -379,7 +463,7 @@ mod tests {
             connection_id: Uuid::new_v4().to_string(),
             direction: TransferJobDirection::Download,
             file_name: "0.txt".to_owned(),
-            batch_index: 1,
+            batch_index: 0,
             batch_total: total,
             transferred_bytes: 0,
             total_bytes: 0,
@@ -395,9 +479,9 @@ mod tests {
         }))
     }
 
-    fn targets(total: usize) -> Vec<DownloadTarget> {
+    fn targets(total: usize) -> Vec<PlannedDownload> {
         (0..total)
-            .map(|index| (format!("/test/{index}.txt"), format!("unused-{index}")))
+            .map(|index| (format!("/test/{index}.txt"), format!("unused-{index}"), 0))
             .collect()
     }
 
@@ -415,12 +499,13 @@ mod tests {
             job.clone(),
             slots,
             targets(7),
-            move |index, _, _| {
+            move |index, _, permit| {
                 let gate = worker_gate.clone();
                 let active = active.clone();
                 let peak = worker_peak.clone();
                 let started = started.clone();
                 async move {
+                    let _permit = permit;
                     let count = active.fetch_add(1, Ordering::AcqRel) + 1;
                     peak.fetch_max(count, Ordering::AcqRel);
                     started.send(index).unwrap();
@@ -452,6 +537,7 @@ mod tests {
         );
         let snapshot = job.snapshot().await;
         assert_eq!((snapshot.active_count, snapshot.queued_count), (5, 2));
+        assert_eq!(snapshot.batch_index, 0);
         gate.add_permits(1);
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), starts.recv())
@@ -476,6 +562,7 @@ mod tests {
             (6, 1, 0, 0)
         );
         assert_eq!(snapshot.state, TransferJobState::Completed);
+        assert_eq!(snapshot.batch_index, 7);
         assert_eq!(peak.load(Ordering::Acquire), 5);
     }
 
@@ -496,12 +583,13 @@ mod tests {
                 download_job(6),
                 slots.clone(),
                 targets(6),
-                move |_, _, _| {
+                move |_, _, permit| {
                     let gate = gate.clone();
                     let active = active.clone();
                     let peak = peak.clone();
                     let started = started.clone();
                     async move {
+                        let _permit = permit;
                         peak.fetch_max(active.fetch_add(1, Ordering::AcqRel) + 1, Ordering::AcqRel);
                         started.send(()).unwrap();
                         gate.acquire().await.unwrap().forget();
@@ -542,10 +630,11 @@ mod tests {
             job.clone(),
             slots.clone(),
             targets(7),
-            move |index, _, _| {
+            move |index, _, permit| {
                 let started = started.clone();
                 let job = worker_job.clone();
                 async move {
+                    let _permit = permit;
                     started.send(index).unwrap();
                     job.cancellation.cancelled().await;
                     DownloadOutcome::Cancelled
@@ -558,7 +647,6 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
-        job.cancelled.store(true, Ordering::Release);
         job.cancellation.cancel();
         tokio::time::timeout(Duration::from_secs(2), runner)
             .await
@@ -567,6 +655,7 @@ mod tests {
         assert!(starts.recv().await.is_none());
         let snapshot = job.snapshot().await;
         assert_eq!(snapshot.state, TransferJobState::Cancelled);
+        assert_eq!(snapshot.details.processed_items, 0);
         assert_eq!(
             (
                 snapshot.active_count,
@@ -594,7 +683,6 @@ mod tests {
                 async { DownloadOutcome::Downloaded }
             },
         ));
-        job.cancelled.store(true, Ordering::Release);
         job.cancellation.cancel();
         tokio::time::timeout(Duration::from_secs(2), runner)
             .await
@@ -609,6 +697,7 @@ mod tests {
     #[tokio::test]
     async fn 进度汇总所有文件且迟到进度和终态不会回退() {
         let job = download_job(2);
+        *job.batch_progress.lock().await = BatchProgress::new([100, 50].into_iter());
         job.batch_transfers
             .lock()
             .await
@@ -632,6 +721,42 @@ mod tests {
             .await;
         apply_batch_progress(&job, "two", event("two", 50, 50)).await;
         assert_eq!(job.snapshot().await.transferred_bytes, 80);
+    }
+
+    #[test]
+    fn batch_bytes_adjust_one_file_without_recounting_other_entries() {
+        let mut p = BatchProgress::new([0, 20, 30].into_iter());
+        p.record(0, 4, 0);
+        p.record(1, 8, 15);
+        p.record(1, 3, 20); // delayed sample from the old length
+        assert_eq!((p.transferred, p.total), (12, 49));
+        p.record(1, 17, 15);
+        p.record(1, 17, 15);
+        p.skip(2);
+        assert_eq!((p.transferred, p.total), (21, 21));
+    }
+
+    #[tokio::test]
+    async fn saturated_batch_size_recovers_after_skip() {
+        let mut p = BatchProgress::new([u64::MAX, 13].into_iter());
+        let mut summary = download_job(2).snapshot().await;
+        p.publish(&mut summary);
+        assert_eq!(summary.total_bytes, u64::MAX);
+        p.skip(0);
+        p.record(1, 7, 13);
+        p.publish(&mut summary);
+        assert_eq!((summary.transferred_bytes, summary.total_bytes), (7, 13));
+    }
+
+    #[test]
+    fn ten_thousand_files_have_a_stable_denominator() {
+        let mut p = BatchProgress::new((0..MAX_DOWNLOAD_FILES).map(|_| 1024));
+        for i in (0..MAX_DOWNLOAD_FILES).rev() {
+            p.record(i, 1, 1024);
+            p.record(i, 1024, 1024);
+            assert_eq!(p.total, 10_240_000);
+        }
+        assert_eq!(p.transferred, p.total);
     }
 
     #[tokio::test]

@@ -59,6 +59,19 @@ pub fn start(
 ) -> Controller {
     Controller::new(settings, Arc::new(Store(host)), executor)
 }
+fn translated(current: ModelRc<SharedString>, values: &[&str]) -> ModelRc<SharedString> {
+    if let Some(model) = current.as_any().downcast_ref::<VecModel<SharedString>>() {
+        if model.row_count() == values.len() {
+            for (i, value) in values.iter().enumerate() {
+                if model.row_data(i).as_deref() != Some(*value) {
+                    model.set_row_data(i, (*value).into());
+                }
+            }
+            return current;
+        }
+    }
+    strings(values)
+}
 fn strings(values: &[&str]) -> ModelRc<SharedString> {
     Rc::new(VecModel::from(
         values.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
@@ -91,7 +104,7 @@ pub struct Ui {
     editor: Rc<RefCell<Editor>>,
     pub shortcuts: Controller,
     appearance: appearance::Runtime,
-    english: bool,
+    english: Rc<std::cell::Cell<bool>>,
     rows: Rc<VecModel<crate::ShortcutItem>>,
 }
 impl Ui {
@@ -107,57 +120,7 @@ impl Ui {
         let english = language == Language::EnUs;
         ui.set_settings_english(english);
         ui.set_input_supported(cfg!(feature = "sdk-next"));
-        ui.set_settings_themes(strings(if english {
-            &[
-                "Follow system",
-                "Light",
-                "Dark",
-                "Warm Terracotta",
-                "Mint Green",
-                "Lavender",
-                "Rainbow Glass",
-                "Ice Glass",
-            ]
-        } else {
-            &[
-                "跟随系统",
-                "浅色",
-                "暗色",
-                "暖陶土",
-                "薄荷绿",
-                "薰衣草",
-                "彩虹玻璃",
-                "冰透玻璃",
-            ]
-        }));
-        ui.set_settings_fonts(strings(&[
-            if english { "Default" } else { "默认" },
-            "JetBrains Mono",
-            "Cascadia Mono",
-            "Cascadia Code",
-            "Consolas",
-            "Courier New",
-            "Lucida Console",
-            "Fira Code",
-            "Source Code Pro",
-        ]));
-        ui.set_settings_colors(strings(&[
-            if english {
-                "Follow app theme"
-            } else {
-                "跟随应用主题"
-            },
-            "Ayu Mirage",
-            "Catppuccin",
-            "Dracula",
-            "Everforest",
-            "Gruvbox",
-            "Kanagawa",
-            "Nord",
-            "One Half",
-            "Rosé Pine",
-            "Solarized",
-        ]));
+        language_models(ui, english);
         let this = Self {
             editor: Rc::new(RefCell::new(Editor {
                 recorder: Recorder::new(60.),
@@ -168,7 +131,7 @@ impl Ui {
             })),
             shortcuts,
             appearance,
-            english,
+            english: Rc::new(std::cell::Cell::new(english)),
             rows: Rc::new(VecModel::default()),
         };
         ui.set_shortcut_items(this.rows.clone().into());
@@ -319,7 +282,7 @@ impl Ui {
         self.editor.borrow_mut().error = result.err().map(|e| self.error_text(&e));
     }
     fn error_text(&self, error: &AppError) -> String {
-        if !self.english {
+        if !self.english.get() {
             return error.to_string();
         }
         match error {
@@ -360,6 +323,16 @@ impl Ui {
         self.editor.borrow().recorder.action().is_some()
     }
     pub fn open(&self, ui: &NativeWindow, open: bool) {
+        if (ui.get_policy_open()
+            || (ui.get_config_open() || ui.get_agent_open() || ui.get_agent_writing()))
+            || ui.get_about_history_open()
+            || ui.get_credentials_open()
+        {
+            return;
+        }
+        if !open && ui.get_settings_open() {
+            ui.invoke_general_proxy_commit();
+        }
         self.cancel(ui, false);
         ui.set_settings_open(open);
         if open {
@@ -444,6 +417,11 @@ impl Ui {
         }
     }
     pub fn sync(&self, ui: &NativeWindow) {
+        let english = ui.get_settings_english();
+        if self.english.replace(english) != english {
+            language_models(ui, english);
+            self.editor.borrow_mut().rendered_shortcuts = None;
+        }
         let appearance = self.appearance.controller.status();
         let status = self.shortcuts.status();
         let (recording, error) = {
@@ -468,6 +446,7 @@ impl Ui {
                 .position(|v| *v == appearance.value.colors)
                 .unwrap() as i32,
         );
+        ui.invoke_refresh_settings_choices();
         let size_changed = ui.get_settings_size() != i32::from(appearance.value.size);
         ui.set_settings_size(appearance.value.size.into());
         if size_changed && appearance.error.is_some() {
@@ -480,8 +459,9 @@ impl Ui {
             for (index, a) in Action::ALL.into_iter().enumerate() {
                 let row = crate::ShortcutItem {
                     action: a.index(),
-                    label: a.label(self.english).into(),
-                    binding: shortcuts::format(&a.binding(&status.value), self.english).into(),
+                    label: a.label(self.english.get()).into(),
+                    binding: shortcuts::format(&a.binding(&status.value), self.english.get())
+                        .into(),
                     clearable: a.clearable(),
                     wheel: a.font(),
                 };
@@ -493,10 +473,10 @@ impl Ui {
             }
         }
         ui.set_increase_binding(
-            shortcuts::format(&status.value.terminal_font_increase, self.english).into(),
+            shortcuts::format(&status.value.terminal_font_increase, self.english.get()).into(),
         );
         ui.set_decrease_binding(
-            shortcuts::format(&status.value.terminal_font_decrease, self.english).into(),
+            shortcuts::format(&status.value.terminal_font_decrease, self.english.get()).into(),
         );
         ui.set_settings_error(
             error
@@ -507,9 +487,79 @@ impl Ui {
         );
     }
 }
+fn language_models(ui: &NativeWindow, english: bool) {
+    ui.set_settings_themes(translated(
+        ui.get_settings_themes(),
+        if english {
+            &[
+                "Follow system",
+                "Light",
+                "Dark",
+                "Warm Terracotta",
+                "Mint Green",
+                "Lavender",
+                "Rainbow Glass",
+                "Ice Glass",
+            ]
+        } else {
+            &[
+                "跟随系统",
+                "浅色",
+                "暗色",
+                "暖陶土",
+                "薄荷绿",
+                "薰衣草",
+                "彩虹玻璃",
+                "冰透玻璃",
+            ]
+        },
+    ));
+    ui.set_settings_fonts(translated(
+        ui.get_settings_fonts(),
+        &[
+            if english { "Default" } else { "默认" },
+            "JetBrains Mono",
+            "Cascadia Mono",
+            "Cascadia Code",
+            "Consolas",
+            "Courier New",
+            "Lucida Console",
+            "Fira Code",
+            "Source Code Pro",
+        ],
+    ));
+    ui.set_settings_colors(translated(
+        ui.get_settings_colors(),
+        &[
+            if english {
+                "Follow app theme"
+            } else {
+                "跟随应用主题"
+            },
+            "Ayu Mirage",
+            "Catppuccin",
+            "Dracula",
+            "Everforest",
+            "Gruvbox",
+            "Kanagawa",
+            "Nord",
+            "One Half",
+            "Rosé Pine",
+            "Solarized",
+        ],
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn localized_options_keep_model_identity_and_selection_rows() {
+        let original = strings(&["默认", "字体"]);
+        let changed = translated(original.clone(), &["Default", "Font"]);
+        assert_eq!(changed, original);
+        assert_eq!(changed.row_data(1).unwrap().as_str(), "Font");
+    }
     #[test]
     fn font_size_entry_requires_integer_and_range() {
         for value in ["8", "13", "32", " 22 "] {

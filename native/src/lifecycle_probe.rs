@@ -62,7 +62,7 @@ fn top(t: &TerminalHandle) -> String {
         .map(|c| c.text)
         .collect()
 }
-fn visible_text(t: &TerminalHandle, want: &str) -> bool {
+pub(crate) fn visible_text(t: &TerminalHandle, want: &str) -> bool {
     let screen = t.screen().unwrap();
     let s = screen.lock().unwrap();
     (0..s.size().rows() as usize).any(|r| {

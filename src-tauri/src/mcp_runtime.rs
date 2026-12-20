@@ -56,6 +56,41 @@ pub fn launch_spec(app_data_dir: &Path) -> McpStdioLaunchSpec {
     }
 }
 
+/// Read and validate an already prepared runtime without replacing any installation resources.
+pub(crate) fn prepared_launch(app_data_dir: &Path) -> Result<McpStdioLaunchSpec, String> {
+    let directory = runtime_directory(app_data_dir);
+    let error = || {
+        "No valid prepared STDIO runtime. Prepare it with the existing desktop app / 尚无合法的 STDIO 运行时，请先使用现有桌面版准备".to_owned()
+    };
+    if fs::read(directory.join(LAUNCHER_FILE)).map_err(|_| error())? != LAUNCHER_CONTENT.as_bytes()
+    {
+        return Err(error());
+    }
+    let name = fs::read_to_string(directory.join(CURRENT_RUNTIME_FILE)).map_err(|_| error())?;
+    let name = name.trim();
+    if name.len() > 240
+        || !name.starts_with(RUNTIME_PREFIX)
+        || !name.ends_with(RUNTIME_SUFFIX)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Err(error());
+    }
+    let hash = name
+        .strip_suffix(RUNTIME_SUFFIX)
+        .and_then(|n| n.rsplit_once('-'))
+        .map(|(_, h)| h)
+        .ok_or_else(error)?;
+    if hash.len() != 64
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || sha256_file(&directory.join(name)).map_err(|_| error())? != hash
+    {
+        return Err(error());
+    }
+    Ok(launch_spec(app_data_dir))
+}
+
 pub fn prepare(
     app_data_dir: &Path,
     source_executable: &Path,

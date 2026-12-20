@@ -68,6 +68,23 @@ impl Probe {
                 assert_eq!(ui.get_left_width(), 220);
                 ui.invoke_resize_sidebar(320);
                 ui.set_left_collapsed(false);
+                assert!(!ui.get_files_requested());
+                assert_eq!(ui.get_files_width(), 460);
+                assert_eq!(ui.get_files_name_width(), 140);
+                assert_eq!(ui.get_files_size_width(), 72);
+                assert_eq!(ui.get_files_modified_width(), 132);
+                assert_eq!(
+                    (ui.get_history_width(), ui.get_history_height()),
+                    (640, 380)
+                );
+                ui.set_history_width(531);
+                ui.set_history_height(349);
+                ui.set_files_name_width(195);
+                ui.set_files_size_width(90);
+                ui.set_files_modified_width(166);
+                // A local-only workspace should preserve the user's SSH panel preference.
+                ui.set_files_width(527);
+                ui.set_files_requested(true);
                 ui.set_active_tab(2);
                 s.step = 1;
                 s.delay = 8;
@@ -86,6 +103,13 @@ impl Probe {
                 let p = choices.layout.saved();
                 if p.left_width != 320
                     || !p.left_collapsed
+                    || p.right_collapsed
+                    || p.right_width != 527
+                    || p.history_width != 531
+                    || p.history_height != 349
+                    || p.file_columns.name != 195
+                    || p.file_columns.size != 90
+                    || p.file_columns.modified != 166
                     || p.tabs.len() != 4
                     || p.tabs[0].last_directory.as_deref() != Some("/C:/reported folder")
                     || p.active.as_deref() != Some(self.expected[2].as_str())
@@ -127,6 +151,16 @@ impl Probe {
                 assert!(ui.get_terminal_directory().is_empty());
                 assert!(ui.get_left_collapsed());
                 assert_eq!(ui.get_left_width(), 320);
+                assert_eq!(ui.get_files_width(), 527);
+                assert_eq!(
+                    (ui.get_history_width(), ui.get_history_height()),
+                    (531, 349)
+                );
+                assert_eq!(ui.get_files_name_width(), 195);
+                assert_eq!(ui.get_files_size_width(), 90);
+                assert_eq!(ui.get_files_modified_width(), 166);
+                assert!(ui.get_files_requested());
+                assert!(!ui.get_files_available() && !ui.get_files_open());
                 assert_eq!(ui.get_active_tab(), 2);
                 assert!(ui.get_terminal_origin_x() < 20.);
                 assert!(terms[3].restore_reference().run_as_admin);
@@ -297,15 +331,19 @@ pub fn run(
         done.get(),
         "workspace fixture did not reach its final check"
     );
-    println!("workspace {}: actual Slint layout, four stable tab references, no restored SDK sessions/Hosts, admin stays dormant, explicit CMD start only, duplicate start suppressed, sidebar width/collapse and active tab persisted across independent processes. Physical input/UAC/SSH remain pending.",if load{"load"}else{"save"});
+    println!("workspace {}: actual Slint layout, four stable tab references, no restored SDK sessions/Hosts, admin stays dormant, explicit CMD start only, duplicate start suppressed, both sidebar preferences and active tab persisted across independent processes. Physical input/UAC/SSH remain pending.",if load{"load"}else{"save"});
     Ok(())
 }
 pub(super) fn capture(ui: &NativeWindow, name: &str) -> bool {
     let Some(dir) = std::env::var_os("FSTTY_NATIVE_CAPTURE_DIR") else {
         return true;
     };
-    let Ok(image) = ui.window().take_snapshot() else {
-        return false;
+    let image = match ui.window().take_snapshot() {
+        Ok(image) => image,
+        Err(error) => {
+            eprintln!("Snapshot {name} unavailable: {error}");
+            return false;
+        }
     };
     let (w, h) = (image.width(), image.height());
     let mut out = vec![];

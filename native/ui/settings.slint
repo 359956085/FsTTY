@@ -1,5 +1,10 @@
+import {McpTransportPanel} from "mcp-transport.slint";
+import {McpPermissionsPanel,McpPermissionRow} from "mcp-permissions.slint";
+import {StartupSettings} from "startup.slint";
+import {AboutPanel} from "about.slint";
+import {LogSettings} from "log-settings.slint";
 import {HistorySettings} from "history-settings.slint";
-import { VerticalBox, HorizontalBox, Button, ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button, ScrollView, ComboBox, LineEdit, CheckBox } from "std-widgets.slint";
 export struct ShortcutItem{action:int,label:string,binding:string,clearable:bool,wheel:bool}
 component ShortcutRow inherits Rectangle {
     in property<bool> compact;
@@ -24,8 +29,46 @@ component ShortcutRow inherits Rectangle {
     }
 }
 export component SettingsPanel inherits Rectangle {
+in property<bool> agent-busy;in property<string> agent-message;in property<string> agent-error;callback agent-guide(bool);callback agent-setup(bool);
+in property<bool> transport-confirmed;in property<bool> transport-busy;in property<bool> transport-stdio;in property<bool> transport-http;in property<string> transport-port;in property<string> transport-status;in property<string> transport-error;
+callback transport-action(int,bool);callback transport-edit(string);callback transport-commit(string);callback config-open-request(bool);
+public function focus-transport-port(){transport.focus-port();}
+out property<float> transport-stdio-x:transport.stdio-x;out property<float> transport-stdio-y:transport.stdio-y;
+public function show-transports(){root.page=3;transport.focus-default();}public function refresh-transports(){transport.refresh();}
+out property<bool> transport-actual-stdio:transport.actual-stdio;out property<bool> transport-actual-http:transport.actual-http;out property<string> transport-actual-port:transport.actual-port;
+
+    in-out property<int> page;
+    in property<[McpPermissionRow]> mcp-rows;in property<bool> mcp-busy;in property<bool> mcp-saving;in property<bool> mcp-loaded;in property<bool> mcp-stale;in property<bool> mcp-dirty;in property<bool> mcp-saved;in property<string> mcp-error;in property<string> mcp-tools;
+    out property<string> focused-policy-group:mcp.focused-policy-group;
+    callback policy-open-group(string);public function focus-policy-trigger(g:string){mcp.focus-policy(g);}
+    callback mcp-edit(string,int,bool);callback mcp-save();callback mcp-reload(bool);
+    public function show-mcp(){root.page=2;mcp.focus-default();}public function refresh-mcp(){mcp.refresh();}
+    public function focus-mcp(){mcp.focus-default();mcp.top();}
+    out property<float> mcp-access-x:mcp.access-x;out property<float> mcp-access-y:mcp.access-y;out property<bool> mcp-actual-access:mcp.actual-access;
+    out property<bool> mcp-save-enabled:mcp.save-enabled;out property<bool> mcp-reload-enabled:mcp.reload-enabled;out property<bool> mcp-reload-focused:mcp.reload-focused;
+    in property<bool> startup-enabled;in property<bool> startup-confirmed;in property<bool> startup-writable;in property<bool> startup-busy;in property<bool> startup-saving;in property<string> startup-error;
+    callback startup-change(bool);callback startup-retry();
+    out property<float> startup-toggle-x:startup.toggle-x;out property<float> startup-toggle-y:startup.toggle-y;out property<float> startup-retry-x:startup.retry-x;out property<float> startup-retry-y:startup.retry-y;
+    out property<bool> displayed-startup:startup.displayed-enabled;out property<bool> startup-toggle-enabled:startup.toggle-enabled;out property<bool> startup-retry-enabled:startup.retry-enabled;out property<bool> startup-retry-focused:startup.retry-focused;
+    public function refresh-startup(){startup.refresh();}public function focus-startup(){root.page=0;settings-scroll.content-y=clamp(-startup.y,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);startup.focus-retry();}
+    in property<bool> about-auto;in property<int> about-source;in property<bool> about-opening;in property<bool> about-copied;in property<string> about-version;in property<string> about-project;in property<string> about-email;in property<string> about-error;
+    callback about-project-open();callback about-email-copy();callback about-history();callback about-auto-change(bool);callback about-source-change(int);
+    public function show-general(){root.page=0;root.focus-default();}
+    out property<string> visible-about-error:about.error;
+    out property<bool> about-check-enabled:about.check-enabled;
+    public function show-about(){root.page=1;about.focus-default();}public function focus-about-history(){about.focus-history();}public function refresh-about(){about.refresh-controls();}
+    out property<bool> displayed-about-auto:about.displayed-auto;out property<int> displayed-about-source:about.displayed-source;out property<bool> about-history-focused:about.history-focused;
+    out property<bool> credential-settings-focused:credential-button.has-focus;
+    callback credentials-open();
+    public function focus-credentials(){root.page=0;credential-button.focus();settings-scroll.content-y=clamp(-credential-title.y,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);}
+    in property<bool> general-busy;in property<int> language-index;in property<bool> highlight-enabled;in property<bool> clipboard-enabled;in property<bool> proxy-enabled;in-out property<string> proxy-address;in property<string> general-error;
+    in property<bool> log-inputs-enabled;in property<bool> log-opening;in property<string> log-directory-error;callback log-inputs(bool);callback log-directory();
+    out property<bool> displayed-log-inputs:log-settings.displayed-inputs;out property<float> log-inputs-x:log-settings.inputs-x;out property<float> log-inputs-y:log-settings.inputs-y;
+    public function show-logs(){root.page=0;settings-scroll.content-y=-max(0px,settings-scroll.content-height - settings-scroll.height);}
+    callback language(int);callback highlight(bool);callback clipboard(bool);callback proxy-toggle(bool);callback proxy-commit();
+
     in property<bool> manage-busy;in property<bool> manage-loaded;in-out property<bool> manage-dedupe;in property<string> manage-count;in property<string> manage-duplicates;in property<string> manage-result;in property<string> manage-error;callback manage-action(int);
-    public function focus-manage(a:int){history-settings.focus-action(a);settings-scroll.content-y=-max(0px,settings-scroll.content-height - settings-scroll.height);}
+    public function focus-manage(a:int){root.page=0;history-settings.focus-action(a);settings-scroll.content-y=clamp(-history-settings.y,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);}
     in property<bool> light-enabled;callback light-enter();public function focus-light(){light-button.focus();}
     in property <bool> english; in property <bool> saving; in property <bool> input-supported;
     in property <color> error-color:#c4434c;
@@ -43,38 +86,59 @@ export component SettingsPanel inherits Rectangle {
     callback record(int); callback clear(int);callback reset(int);callback reset-font-shortcuts();callback cancel-recording();callback record-wheel(float,KeyboardModifiers);
     out property <bool> recorder-focused:capture.has-focus;
     out property <int> shortcut-focused:root.focused-action;
-    public function focus-default(){theme-combo.focus();}
+    out property<int> displayed-theme:theme-combo.current-index;out property<int> displayed-font:font-combo.current-index;out property<int> displayed-colors:colors-combo.current-index;
+    out property<float> highlight-x:(highlight-control.absolute-position.x+highlight-control.width/2)/1px;out property<float> highlight-y:(highlight-control.absolute-position.y+highlight-control.height/2)/1px;
+    out property<bool> displayed-highlight:highlight-control.checked;out property<bool> displayed-clipboard:clipboard-control.checked;out property<bool> displayed-proxy:proxy-control.checked;
+    public function refresh-general(){log-settings.refresh();highlight-control.checked=root.highlight-enabled;clipboard-control.checked=root.clipboard-enabled;proxy-control.checked=root.proxy-enabled;}
+    public function refresh-choices(){theme-combo.current-index=root.theme-index;theme-combo.current-value=root.themes[root.theme-index];font-combo.current-index=root.font-index;font-combo.current-value=root.fonts[root.font-index];colors-combo.current-index=root.color-index;colors-combo.current-value=root.colors[root.color-index];language-combo.current-index=root.language-index;language-combo.current-value=root.language-index==1?"English":"中文";}
+    public function show-top(){root.page=0;settings-scroll.content-y=0px;}
+    public function show-proxy(){root.page=0;settings-scroll.content-y=clamp(-proxy-title.y,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);}
+    public function focus-default(){if root.page==3{transport.focus-default();}else if root.page==1{about.focus-default();}else if root.page==2{mcp.focus-default();}else{theme-combo.focus();}}
     public function focus-recorder(){capture.focus();}
-    public function focus-row(action:int){root.focus-action=action;root.focus-serial+=1;let index=action<2 ? action+7 : action - 2;settings-scroll.content-y=clamp(-shortcuts-list.y - index*(root.compact-shortcuts ? 104px : 68px)+settings-scroll.height/2,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);}
+    public function focus-row(action:int){root.page=0;root.focus-action=action;root.focus-serial+=1;let index=action<2 ? action+7 : action - 2;settings-scroll.content-y=clamp(-shortcuts-list.y - index*(root.compact-shortcuts ? 104px : 68px)+settings-scroll.height/2,-max(0px,settings-scroll.content-height - settings-scroll.height),0px);}
     changed font-size => {if !size-input.has-focus {root.font-size-text=root.font-size;}}
     capture := FocusScope {width:1px;height:1px;}
     background:transparent;
     Rectangle {x:0px;y:0px;width:200px; height:parent.height; background:root.side;
         VerticalBox {padding:16px;spacing:16px;
-            Button {text:root.english ? "Back to app" : "返回应用";clicked=>{root.back();}}
+            Button {text:root.english ? "Back to app" : "返回应用";enabled:!root.locked;clicked=>{root.back();}}
             light-button:=Button{text:root.english ? "Lightweight mode" : "轻量模式";enabled:root.light-enabled;clicked=>{root.light-enter();}}
-            Text {text:root.english ? "General" : "常规";color:root.text-color;font-weight:700;}
+            Button{text:root.english?"General":"常规";enabled:!root.locked;clicked=>{root.show-general();}}
+            Button{text:"MCP";enabled:!root.locked;clicked=>{root.show-transports();}}
+            Button{text:root.english?"About":"关于";enabled:!root.locked;clicked=>{root.show-about();}}
             Rectangle {vertical-stretch:1;}
         }
     }
-    settings-scroll:=ScrollView {x:200px;y:0px;width:parent.width - 200px;height:parent.height;
+    settings-scroll:=ScrollView {visible:root.page==0;x:200px;y:0px;width:parent.width - 200px;height:parent.height;
         VerticalBox {padding:24px;spacing:16px;
             Text {text:root.english ? "General settings" : "常规设置";color:root.text-color;font-size:22px;font-weight:700;}
             Text {text:root.english ? "Basic settings" : "基础设置";color:root.text-color;font-weight:700;}
+            HorizontalBox{Text{text:root.english?"Language":"语言";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}language-combo:=ComboBox{width:root.choice-width;model:["中文","English"];current-index:root.language-index;enabled:!root.locked&&!root.general-busy;selected(v)=>{root.language(self.current-index);}}}
             HorizontalBox {Text {text:root.english ? "Theme" : "主题";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
                 theme-combo := ComboBox {width:root.choice-width;model:root.themes;current-index:root.theme-index;enabled:!root.locked;selected(value)=>{root.theme-change(self.current-index);}}
             }
             HorizontalBox {Text {text:root.english ? "Font" : "字体";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
-                ComboBox {width:root.choice-width;model:root.fonts;current-index:root.font-index;enabled:!root.locked;selected(value)=>{root.font-change(self.current-index);}}
+                font-combo:=ComboBox {width:root.choice-width;model:root.fonts;current-index:root.font-index;enabled:!root.locked;selected(value)=>{root.font-change(self.current-index);}}
             }
             Text {text:root.english ? "Applies to the interface and terminals. Fonts other than the bundled font must be installed; unavailable fonts use system fallbacks." : "应用于界面与终端。除内置字体外需在系统中安装，未安装时使用系统回退字体。";color:root.text-color;wrap:word-wrap;}
             HorizontalBox {Text {text:root.english ? "Terminal text colors" : "终端文字配色";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
-                ComboBox {width:root.choice-width;model:root.colors;current-index:root.color-index;enabled:!root.locked;selected(value)=>{root.color-change(self.current-index);}}
+                colors-combo:=ComboBox {width:root.choice-width;model:root.colors;current-index:root.color-index;enabled:!root.locked;selected(value)=>{root.color-change(self.current-index);}}
             }
             HorizontalBox {Text {text:root.english ? "Terminal font size" : "终端字体大小";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}
                 size-input := LineEdit {width:root.choice-width; text<=>root.font-size-text;enabled:!root.locked;accepted(value)=>{root.size-commit(value);} changed has-focus=>{if !self.has-focus{root.size-commit(self.text);}}}
             }
             Text {text:root.english ? "8–32px, default 13px. Applies to all terminals and saves automatically." : "8～32px，默认 13px。适用于所有终端，自动保存。";color:root.text-color;wrap:word-wrap;}
+            HorizontalBox{Text{text:root.english?"Local terminal highlighting":"本地终端高亮";color:root.text-color;horizontal-stretch:1;vertical-alignment:center;}highlight-control:=CheckBox{text:"";accessible-label:root.english?"Local terminal highlighting":"本地终端高亮";checked:root.highlight-enabled;enabled:!root.locked&&!root.general-busy;toggled=>{root.highlight(self.checked);}}}
+            Text{text:root.english?"Applies to new CMD and PowerShell terminals.":"适用于 CMD、PowerShell，下次启动终端生效。";color:root.text-color;wrap:word-wrap;}
+            startup:=StartupSettings{english:root.english;locked:root.locked||root.general-busy;busy:root.startup-busy;saving:root.startup-saving;confirmed:root.startup-confirmed;enabled:root.startup-enabled;writable:root.startup-writable;error:root.startup-error;text-color:root.text-color;error-color:root.error-color;change(v)=>{root.startup-change(v);}retry=>{root.startup-retry();}}
+            HorizontalBox{Text{text:root.english?"Remote clipboard writes":"远程剪贴板写入";color:root.text-color;horizontal-stretch:1;vertical-alignment:center;}clipboard-control:=CheckBox{text:"";accessible-label:root.english?"Remote clipboard writes":"远程剪贴板写入";checked:root.clipboard-enabled;enabled:!root.locked&&!root.general-busy;toggled=>{root.clipboard(self.checked);}}}
+            Text{text:root.english?"Allow tmux and remote programs to write the Windows clipboard through OSC 52.":"允许 tmux 和远程程序通过 OSC 52 写入 Windows 剪贴板。";color:root.text-color;wrap:word-wrap;}
+            proxy-title:=Text{text:root.english?"Proxy":"代理";color:root.text-color;font-weight:700;}
+            HorizontalBox{Text{text:root.english?"Enable":"开启";color:root.text-color;horizontal-stretch:1;vertical-alignment:center;}proxy-control:=CheckBox{text:"";accessible-label:root.english?"Enable proxy":"开启代理";checked:root.proxy-enabled;enabled:!root.locked&&!root.general-busy;toggled=>{root.proxy-toggle(self.checked);}}}
+            HorizontalBox{Text{text:root.english?"Address":"地址";color:root.text-color;vertical-alignment:center;}LineEdit{min-width:0px;text<=>root.proxy-address;placeholder-text:"http://127.0.0.1:7890";enabled:!root.locked&&!root.general-busy;accepted=>{root.proxy-commit();}changed has-focus=>{if !self.has-focus{root.proxy-commit();}}}}
+            Text{text:root.english?"Used for application network traffic. Existing connections use the new setting on their next connection.":"开启后影响应用外连；已连接会话下次连接生效。";color:root.text-color;wrap:word-wrap;}
+            if root.general-busy:Text{text:root.english?"Saving…":"正在保存…";color:root.text-color;}
+            if root.general-error!="":Text{text:root.general-error;color:root.error-color;wrap:word-wrap;}
             Text {text:root.english ? "Shortcuts" : "快捷键";color:root.text-color;font-weight:700;}
             shortcuts-list:=VerticalBox{padding:0px;spacing:8px;for item in root.items:ShortcutRow{compact:root.compact-shortcuts;action:item.action;focus-action:root.focus-action;focus-serial:root.focus-serial;clearable:item.clearable;wheel-enabled:item.wheel;label:item.label;binding:item.binding;english:root.english;text-color:root.text-color;recording:root.recording==item.action;locked:root.locked || !root.input-supported;
                 focused(a,value)=>{if value{root.focused-action=a;}else if root.focused-action==a{root.focused-action=-1;}}
@@ -87,7 +151,16 @@ export component SettingsPanel inherits Rectangle {
             Text {text:root.saving ? (root.english ? "Saving…" : "正在保存…") : "";color:root.text-color;}
             Text {text:root.error; color:root.error-color;wrap:word-wrap;}
             history-settings:=HistorySettings{english:root.english;busy:root.manage-busy;loaded:root.manage-loaded;dedupe<=>root.manage-dedupe;locked:root.locked;count:root.manage-count;duplicates:root.manage-duplicates;message:root.manage-result;error:root.manage-error;text-color:root.text-color;error-color:root.error-color;action(a)=>{root.manage-action(a);}}
+            credential-title:=Text{text:root.english?"Credential management":"凭据管理";color:root.text-color;font-weight:700;}
+            credential-button:=Button{text:root.english?"Manage SSH credential protection":"管理 SSH 凭据保护";enabled:!root.locked;clicked=>{root.credentials-open();}}
+            log-settings:=LogSettings{english:root.english;locked:root.locked;saving:root.general-busy;opening:root.log-opening;inputs-enabled:root.log-inputs-enabled;directory-error:root.log-directory-error;save-error:root.general-error;text-color:root.text-color;error-color:root.error-color;open-directory=>{root.log-directory();}inputs(v)=>{root.log-inputs(v);}}
             Rectangle {min-height:16px;vertical-stretch:1;}
         }
     }
+    mcp:=McpPermissionsPanel{policy(g)=>{root.policy-open-group(g);}visible:root.page==2;x:200px;y:0px;width:parent.width - 200px;height:parent.height;english:root.english;locked:root.locked;busy:root.mcp-busy;saving:root.mcp-saving;loaded:root.mcp-loaded;stale:root.mcp-stale;dirty:root.mcp-dirty;saved:root.mcp-saved;error:root.mcp-error;tools:root.mcp-tools;rows:root.mcp-rows;text-color:root.text-color;error-color:root.error-color;edit(g,f,v)=>{root.mcp-edit(g,f,v);}save=>{root.mcp-save();}reload(d)=>{root.mcp-reload(d);}}
+    about:=AboutPanel{visible:root.page==1;x:200px;y:0px;width:parent.width - 200px;height:parent.height;english:root.english;locked:root.locked;busy:root.general-busy;opening:root.about-opening;copied:root.about-copied;auto-update:root.about-auto;source-index:root.about-source;version:root.about-version;project:root.about-project;email:root.about-email;error:root.about-error;text-color:root.text-color;error-color:root.error-color;
+      open-project=>{root.about-project-open();}copy-email=>{root.about-email-copy();}history=>{root.about-history();}update-auto(v)=>{root.about-auto-change(v);}source(i)=>{root.about-source-change(i);}}
+
+ transport:=McpTransportPanel{agent-busy:root.agent-busy;agent-message:root.agent-message;agent-error:root.agent-error;guide(h)=>{root.agent-guide(h);}setup(h)=>{root.agent-setup(h);}visible:root.page==3;x:200px;y:0px;width:parent.width - 200px;height:parent.height;english:root.english;locked:root.locked;confirmed:root.transport-confirmed;busy:root.transport-busy;stdio:root.transport-stdio;http:root.transport-http;port:root.transport-port;status:root.transport-status;error:root.transport-error;text-color:root.text-color;error-color:root.error-color;action(i,v)=>{root.transport-action(i,v);}edit(t)=>{root.transport-edit(t);}commit(t)=>{root.transport-commit(t);}config(h)=>{root.config-open-request(h);}permissions=>{root.show-mcp();}}
+
 }

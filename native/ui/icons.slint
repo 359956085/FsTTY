@@ -2,6 +2,13 @@ import {Button} from "std-widgets.slint";
 
 // Application-owned vector decorations: no icon-font fallback or extra input layer.
 export global Icons {
+ out property<image> cpu: @image-url("icons/cpu.svg");
+ out property<image> memory: @image-url("icons/memory.svg");
+ out property<image> disk: @image-url("icons/disk.svg");
+ out property<image> network: @image-url("icons/network.svg");
+ out property<image> monitor: @image-url("icons/monitor.svg");
+    out property<image> folder: @image-url("icons/folder.svg");
+    out property<image> file: @image-url("icons/file.svg");
     out property<image> session-ssh: @image-url("icons/session-ssh.svg");
     out property<image> session-cmd: @image-url("icons/session-cmd.svg");
     out property<image> session-powershell: @image-url("icons/session-powershell.svg");

@@ -126,27 +126,33 @@ impl ConnectionManager {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
-    pub(crate) async fn ensure_upload_directory(
+    // Manifests process directories before their children. Only an explicit
+    // directory item may create its own leaf, never any missing ancestor.
+    pub(crate) async fn resolve_upload_directory(
         &self,
         connection_id: &str,
         base: &str,
         segments: &[String],
+        create_leaf: bool,
     ) -> Result<String, AppError> {
         let mut path = normalize_remote_path(base)?;
         if self.file_details(connection_id, &path).await?.kind != FileKind::Folder {
             return Err(AppError::Conflict("上传目标不是普通目录".into()));
         }
-        for segment in segments {
+        for (index, segment) in segments.iter().enumerate() {
             let child = checked_join_remote_path(&path, segment)?;
             match self.file_details(connection_id, &child).await {
                 Ok(entry) if entry.kind == FileKind::Folder => {}
                 Ok(_) => return Err(AppError::Conflict(format!("目标不是普通目录：{child}"))),
-                Err(AppError::NotFound(_)) => {
+                Err(AppError::NotFound(_)) if create_leaf && index + 1 == segments.len() => {
                     self.create_remote_directory(connection_id, &path, segment)
                         .await?;
                     if self.file_details(connection_id, &child).await?.kind != FileKind::Folder {
                         return Err(AppError::Conflict("远程目录已变化".into()));
                     }
+                }
+                Err(AppError::NotFound(_)) => {
+                    return Err(AppError::Conflict(format!("上传目标目录已消失：{child}")));
                 }
                 Err(error) => return Err(error),
             }

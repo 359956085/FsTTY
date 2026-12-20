@@ -8,7 +8,7 @@ use fstty_core::{
     appearance::SaveFuture,
     committed::{Controller, Store},
     models::{AppError, LocalSession, WorkspaceSession, WorkspaceSessionGroup},
-    workspace_state::{Preferences, Source, Tab},
+    workspace_state::{FileColumns, Preferences, Source, Tab},
 };
 use slint::Model;
 use std::{
@@ -102,6 +102,13 @@ impl Runtime {
         let p = self.state.lock().unwrap().draft.clone();
         ui.set_left_width(p.left_width as i32);
         ui.set_left_collapsed(p.left_collapsed);
+        ui.set_files_width(p.right_width as i32);
+        ui.set_history_width(p.history_width as i32);
+        ui.set_history_height(p.history_height as i32);
+        ui.set_files_name_width(p.file_columns.name as i32);
+        ui.set_files_size_width(p.file_columns.size as i32);
+        ui.set_files_modified_width(p.file_columns.modified as i32);
+        ui.set_files_requested(!p.right_collapsed);
         if let Some(id) = p.active {
             if let Some(i) = ui.get_panes().iter().position(|p| p.key == id.as_str()) {
                 ui.set_active_tab(i as i32);
@@ -127,6 +134,16 @@ impl Runtime {
             let mut next = s.draft.clone();
             next.left_width = ui.get_left_width().clamp(220, 420) as u32;
             next.left_collapsed = ui.get_left_collapsed();
+            // A local tab temporarily hides the panel without changing the user's preference.
+            next.right_width = ui.get_files_width().clamp(300, 800) as u32;
+            next.file_columns = FileColumns {
+                name: ui.get_files_name_width() as u32,
+                size: ui.get_files_size_width() as u32,
+                modified: ui.get_files_modified_width() as u32,
+            };
+            next.right_collapsed = !ui.get_files_requested();
+            next.history_width = ui.get_history_width() as u32;
+            next.history_height = ui.get_history_height() as u32;
             next.tabs = tabs;
             next.active = active;
             if next != s.draft {

@@ -31,6 +31,7 @@ struct View {
     selected: String,
     scroll: f32,
     settings: bool,
+    settings_page: i32,
     rect: Rect,
     maximized: bool,
 }
@@ -174,6 +175,7 @@ impl Runtime {
             selected: ui.get_list_selected().to_string(),
             scroll: ui.get_list_scroll_y(),
             settings: ui.get_settings_open(),
+            settings_page: ui.get_settings_page(),
             rect,
             maximized: ui.window().is_maximized(),
         });
@@ -222,6 +224,7 @@ impl Runtime {
         if let Some(id) = selected {
             ui.invoke_select_tab(id.into());
         }
+        ui.set_settings_page(v.settings_page);
         if v.settings {
             ui.invoke_settings_toggle(true);
         }
@@ -230,6 +233,19 @@ impl Runtime {
         self.available()
             && self.phase() == Phase::Normal
             && !self.dirty.load(Ordering::Acquire)
+            && !(ui.get_policy_open()
+                || (ui.get_config_open() || ui.get_agent_open() || ui.get_agent_writing()))
+            && !ui.get_file_edit_open()
+            && !ui.get_upload_open()
+            && !ui.get_permission_open()
+            && !ui.get_file_menu_open()
+            && !ui.get_files_drag_held()
+            && !ui.get_files_local_hover()
+            && !self.choices.files.choosing_download()
+            && !self.choices.files.edits.status().busy
+            && !ui.get_about_history_open()
+            && !ui.get_credentials_open()
+            && !self.choices.credentials.status().busy
             && ui.get_manage_confirm() < 0
             && !ui.get_manage_busy()
             && !ui.get_editor_open()
@@ -282,6 +298,13 @@ impl Runtime {
         let appearance = self.appearance.controller.clone();
         let shortcuts = self.shortcuts.clone();
         let prefs = self.choices.prefs.clone();
+        let general = self.choices.general.clone();
+        let startup = self.choices.startup.clone();
+        let mcp = self.choices.mcp_permissions.clone();
+        let policy_files = self.choices.policy_files.clone();
+        let transport = self.choices.mcp_transport.clone();
+        let agent = self.choices.agent_setup.clone();
+        let edits = self.choices.files.edits.clone();
         let layout = self.choices.layout.clone();
         let window = self.choices.window.clone();
         let suppress = self.suppress();
@@ -296,6 +319,13 @@ impl Runtime {
                 appearance.flush().await?;
                 shortcuts.wait().await?;
                 prefs.wait().await?;
+                general.wait().await?;
+                startup.wait().await;
+                mcp.wait().await;
+                policy_files.wait().await;
+                edits.wait().await;
+                agent.wait().await;
+                transport.wait().await;
                 layout.flush().await?;
                 window.flush().await?;
                 host.save_lightweight_preferences(true, suppress).await

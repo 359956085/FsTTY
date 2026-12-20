@@ -26,6 +26,22 @@ pub struct Tab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_directory: Option<String>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileColumns {
+    pub name: u32,
+    pub size: u32,
+    pub modified: u32,
+}
+impl Default for FileColumns {
+    fn default() -> Self {
+        Self {
+            name: 140,
+            size: 72,
+            modified: 132,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -34,6 +50,16 @@ pub struct Preferences {
     pub left_width: u32,
     #[serde(default)]
     pub left_collapsed: bool,
+    #[serde(default = "default_right_width")]
+    pub right_width: u32,
+    #[serde(default = "default_right_collapsed")]
+    pub right_collapsed: bool,
+    #[serde(default)]
+    pub file_columns: FileColumns,
+    #[serde(default = "history_width")]
+    pub history_width: u32,
+    #[serde(default = "history_height")]
+    pub history_height: u32,
     #[serde(default)]
     pub tabs: Vec<Tab>,
     #[serde(default)]
@@ -44,12 +70,29 @@ pub struct Preferences {
 fn default_width() -> u32 {
     260
 }
+fn default_right_width() -> u32 {
+    460
+}
+fn history_width() -> u32 {
+    640
+}
+fn history_height() -> u32 {
+    380
+}
+fn default_right_collapsed() -> bool {
+    true
+}
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
             left_width: 260,
             left_collapsed: false,
+            right_width: default_right_width(),
+            right_collapsed: default_right_collapsed(),
+            file_columns: FileColumns::default(),
+            history_width: history_width(),
+            history_height: history_height(),
             tabs: vec![],
             active: None,
             extra: BTreeMap::new(),
@@ -79,7 +122,17 @@ pub fn valid_directory(path: &str, local: bool) -> bool {
 }
 impl Preferences {
     pub fn validate(&self) -> Result<(), AppError> {
-        if self.version != 1 || !(220..=420).contains(&self.left_width) || self.tabs.len() > 100 {
+        if self.version != 1
+            || !(220..=420).contains(&self.left_width)
+            // Earlier native previews allowed explicit widths down to 300.
+            || !(300..=800).contains(&self.right_width)
+            || !(120..=480).contains(&self.file_columns.name)
+            || !(64..=160).contains(&self.file_columns.size)
+            || !(112..=240).contains(&self.file_columns.modified)
+            || !(220..=4096).contains(&self.history_width)
+            || !(180..=4096).contains(&self.history_height)
+            || self.tabs.len() > 100
+        {
             return Err(error("原生布局无效或超过上限"));
         }
         let mut ids = HashSet::new();
@@ -145,6 +198,11 @@ pub fn save(
     let mut current = load(directory)?;
     current.left_width = value.left_width;
     current.left_collapsed = value.left_collapsed;
+    current.right_width = value.right_width;
+    current.right_collapsed = value.right_collapsed;
+    current.file_columns = value.file_columns;
+    current.history_width = value.history_width;
+    current.history_height = value.history_height;
     current.tabs = value.tabs;
     current.active = value.active;
     let bytes = serde_json::to_vec_pretty(&current).map_err(error)?;
@@ -187,6 +245,10 @@ mod tests {
         let old: Preferences =
             serde_json::from_str(r#"{"version":1,"future":{"keep":true}}"#).unwrap();
         assert_eq!(old.left_width, 260);
+        assert_eq!(old.right_width, 460);
+        assert_eq!(old.file_columns, FileColumns::default());
+        assert_eq!((old.history_width, old.history_height), (640, 380));
+        assert!(old.right_collapsed);
         assert!(old.tabs.is_empty());
         old.validate().unwrap();
         let mut p = Preferences::default();
@@ -204,6 +266,19 @@ mod tests {
         p.tabs[0].run_as_admin = false;
         p.left_width = 421;
         assert!(p.validate().is_err());
+    }
+    #[test]
+    fn right_panel_limits_and_explicit_visibility_round_trip() {
+        let mut p = Preferences::default();
+        for width in [299, 300, 360, 600, 800, 801] {
+            p.right_width = width;
+            p.right_collapsed = false;
+            assert_eq!(p.validate().is_ok(), (300..=800).contains(&width));
+            assert_eq!(
+                serde_json::from_value::<Preferences>(serde_json::to_value(&p).unwrap()).unwrap(),
+                p
+            );
+        }
     }
     #[test]
     fn directories_are_bounded_display_only_absolute_paths_and_old_tabs_still_load() {
@@ -245,6 +320,56 @@ mod tests {
         assert!(p.validate().is_err());
     }
     #[test]
+    fn history_size_limits_are_independent_of_window_dimensions() {
+        for (width, height, valid) in [
+            (220, 180, true),
+            (4096, 4096, true),
+            (219, 380, false),
+            (640, 179, false),
+            (4097, 180, false),
+            (220, 4097, false),
+        ] {
+            let p = Preferences {
+                history_width: width,
+                history_height: height,
+                ..Default::default()
+            };
+            assert_eq!(p.validate().is_ok(), valid);
+        }
+    }
+    #[test]
+    fn file_columns_are_bounded_and_missing_columns_use_defaults() {
+        let mut p: Preferences =
+            serde_json::from_str(r#"{"version":1,"rightWidth":310,"fileColumns":{"size":112}}"#)
+                .unwrap();
+        assert_eq!(
+            p.file_columns,
+            FileColumns {
+                name: 140,
+                size: 112,
+                modified: 132
+            }
+        );
+        p.validate().unwrap();
+        for (name, size, modified, valid) in [
+            (120, 64, 112, true),
+            (480, 160, 240, true),
+            (119, 72, 132, false),
+            (481, 72, 132, false),
+            (140, 63, 132, false),
+            (140, 161, 132, false),
+            (140, 72, 111, false),
+            (140, 72, 241, false),
+        ] {
+            p.file_columns = FileColumns {
+                name,
+                size,
+                modified,
+            };
+            assert_eq!(p.validate().is_ok(), valid);
+        }
+    }
+    #[test]
     fn atomic_failure_unknown_fields_and_corrupt_primary() {
         let d = std::env::temp_dir().join(format!("fstty-native-layout-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&d).unwrap();
@@ -252,6 +377,15 @@ mod tests {
         fs::write(&file, r#"{"version":1,"future":42}"#).unwrap();
         let before = fs::read(&file).unwrap();
         let mut p = load(&d).unwrap();
+        p.right_width = 527;
+        p.history_width = 571;
+        p.history_height = 312;
+        p.file_columns = FileColumns {
+            name: 412,
+            size: 96,
+            modified: 167,
+        };
+        p.right_collapsed = false;
         p.tabs.push(tab());
         p.tabs[0].last_directory = Some("/home/保留 空格".into());
         p.active = Some(p.tabs[0].id.clone());

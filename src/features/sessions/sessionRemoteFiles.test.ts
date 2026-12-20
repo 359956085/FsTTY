@@ -66,6 +66,20 @@ function createHarness() {
 }
 
 describe("远程文件请求控制器", () => {
+  it.each([true, false])("上传结束后自动刷新保留备份提示，刷新成功 %s", async (success) => {
+    const { controller, listFiles, runtimes } = createHarness();
+    const notice = "检查备份 /home/.fstty-test.bak";
+    if (success) listFiles.mockResolvedValueOnce([]);
+    else listFiles.mockRejectedValueOnce(new Error("offline"));
+    const request = controller.loadFiles("session", "connection-1", "/home", notice);
+    expect(runtimes.session.error).toBe(notice);
+    await expect(request).resolves.toBe(success);
+    expect(runtimes.session.error).toBe(success ? notice : `${notice}\nError: offline`);
+    listFiles.mockResolvedValueOnce([]);
+    await controller.loadFiles("session", "connection-1", "/next");
+    expect(runtimes.session.error).toBeNull();
+  });
+
   it("只接受最后一次目录响应", async () => {
     const first = deferred<FileEntry[]>();
     const second = deferred<FileEntry[]>();

@@ -267,26 +267,49 @@ impl ConnectionManager {
         connection_id: &str,
         path: &str,
     ) -> Result<(), AppError> {
+        self.delete_remote_entry_cancellable(connection_id, path, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn delete_remote_entry_cancellable(
+        &self,
+        connection_id: &str,
+        path: &str,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<(bool, bool), AppError> {
         let root = normalize_mutable_remote_path(path, "禁止删除远程根目录")?;
         let sftp = self.mutable_browser_sftp(connection_id).await?;
         let mut pending = vec![(root, false)];
+        let mut changed = false;
+        let stopped = || cancel.as_ref().is_some_and(|c| *c.borrow());
 
         // 后序遍历确保先删除子项，再删除目录；符号链接始终按文件处理。
         while let Some((path, directory_visited)) = pending.pop() {
+            if stopped() {
+                return Ok((false, changed));
+            }
             if directory_visited {
                 sftp.remove_dir(path).await.map_err(|_| {
                     AppError::Sftp("递归删除远程目录失败，部分内容可能已删除".to_owned())
                 })?;
+                changed = true;
                 continue;
             }
 
             let metadata = sftp.symlink_metadata(path.clone()).await.map_err(|_| {
                 AppError::Sftp("无法读取远程删除目标，部分内容可能已删除".to_owned())
             })?;
+            if stopped() {
+                return Ok((false, changed));
+            }
             if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
                 let directory = sftp.read_dir(path.clone()).await.map_err(|_| {
                     AppError::Sftp("无法读取待删除目录，部分内容可能已删除".to_owned())
                 })?;
+                if stopped() {
+                    return Ok((false, changed));
+                }
                 pending.push((path.clone(), true));
                 for entry in directory {
                     let name = entry.file_name();
@@ -302,9 +325,10 @@ impl ConnectionManager {
                 sftp.remove_file(path).await.map_err(|_| {
                     AppError::Sftp("删除远程文件失败，部分内容可能已删除".to_owned())
                 })?;
+                changed = true;
             }
         }
-        Ok(())
+        Ok((true, changed))
     }
 
     pub async fn read_remote_file(

@@ -1,0 +1,46 @@
+import {VerticalBox,HorizontalBox,LineEdit,Button,ScrollView,CheckBox} from "std-widgets.slint";
+export struct PermissionBit {bit:int,state:int}
+component PermissionGrid inherits Rectangle {
+ in property<bool> english;in property<bool> enabled;in property<bool> folder;in property<[PermissionBit]> bits;in property<color> text-color;in property<color> accent;in property<string> common;in property<bool> invalid;in-out property<string> octal;
+ callback bit(int,bool);callback edit(string);callback reset();
+ height:200px;vertical-stretch:0;border-width:1px;border-color:root.accent.with-alpha(0.25);border-radius:4px;
+ VerticalBox{padding:8px;spacing:4px;
+  Text{height:24px;vertical-alignment:center;text:root.folder?(root.english?"Folder permissions":"文件夹权限"):(root.english?"File permissions":"文件权限");font-weight:600;color:root.text-color;}
+  Rectangle{height:116px;vertical-stretch:0;
+   for col[i] in ["Read","Write","Execute"]:Text{x:110px+i*76px;y:0px;width:76px;height:26px;text:root.english?col:(i==0?"读":i==1?"写":"执行");color:root.text-color;vertical-alignment:center;}
+   for name[i] in ["Owner","Group","Others"]:Text{x:0px;y:26px+i*30px;width:100px;height:30px;text:root.english?name:(i==0?"所有者":i==1?"所属组":"其他人");color:root.text-color;vertical-alignment:center;}
+   for b[i] in root.bits:Rectangle{x:110px+mod(i,3)*76px;y:26px+floor(i/3)*30px;width:76px;height:30px;
+    CheckBox{width:30px;height:30px;checked:b.state==1;text:"";accessible-label:(root.folder?(root.english?"Folder ":"文件夹 "):(root.english?"File ":"文件 "))+(i<3?(root.english?"Owner ":"所有者 "):i<6?(root.english?"Group ":"所属组 "):(root.english?"Others ":"其他人 "))+(mod(i,3)==0?(root.english?"Read":"读"):mod(i,3)==1?(root.english?"Write":"写"):(root.english?"Execute":"执行"))+(b.state<0?(root.english?" (mixed or unavailable)":"（混合或未知）"):"");enabled:root.enabled;toggled=>{root.bit(b.bit,self.checked);}}
+    Text{x:32px;height:30px;text:b.state<0?"—":"";color:root.text-color;vertical-alignment:center;}
+   }
+  }
+  HorizontalBox{height:30px;spacing:6px;Text{text:root.english?"Octal":"八进制";color:root.text-color;vertical-alignment:center;}LineEdit{width:88px;enabled:root.enabled;text<=>root.octal;placeholder-text:root.common;edited=>{root.edit(self.text);}}Button{text:root.english?"Keep unchanged":"保持原样";enabled:root.enabled;clicked=>{root.reset();}}Rectangle{horizontal-stretch:1;}}
+  if root.invalid:Text{text:root.english?"Enter exactly three digits, 000–777.":"请输入 000～777 的三位八进制。";color:root.text-color;}
+ }
+}
+export component PermissionEditor inherits Rectangle {
+ in property<bool> english;in property<bool> busy;in property<bool> loading;in property<bool> can-apply;in property<bool> has-directories;in property<bool> show-files;in property<bool> recursive;in property<bool> file-invalid;in property<bool> directory-invalid;in property<string> error;in property<string> summary;in property<[string]> entries;in property<[PermissionBit]> file-bits;in property<[PermissionBit]> directory-bits;in property<string> file-common;in property<string> directory-common;in-out property<string> file-octal;in-out property<string> directory-octal;
+ in property<color> surface;in property<color> text-color;in property<color> accent;
+ callback cancel();callback submit();callback retry();callback recurse(bool);callback bit(bool,int,bool);callback octal(bool,string);callback reset(bool);
+ public function focus-cancel(){cancel-button.focus();}
+ background:root.surface;border-color:root.accent.with-alpha(0.5);border-width:1px;border-radius:6px;
+ VerticalBox{padding:14px;spacing:8px;
+  HorizontalBox{height:32px;Text{height:parent.height;vertical-alignment:center;text:root.english?"Change permissions":"修改权限";font-size:18px;font-weight:600;color:root.text-color;horizontal-stretch:1;}Button{text:"×";enabled:!root.busy;clicked=>{root.cancel();}}}
+  Text{text:root.summary;color:root.text-color;overflow:elide;}
+  if root.loading:Text{text:root.english?"Reading current permissions…":"正在读取当前权限…";color:root.text-color;}
+  ScrollView{content-height:content.preferred-height;content-width:self.visible-width;
+   content:=VerticalBox{width:parent.visible-width;padding:0px;spacing:8px;
+    for entry in root.entries:Text{text:entry;color:root.text-color;wrap:word-wrap;}
+    if root.has-directories:HorizontalBox{height:30px;spacing:4px;
+     CheckBox{width:30px;checked:root.recursive;enabled:!root.busy&&!root.loading;text:"";accessible-label:root.english?"Apply recursively to children":"递归应用到子项";toggled=>{root.recurse(self.checked);}}
+     Text{text:root.english?"Apply recursively to children":"递归应用到子项";color:root.text-color;vertical-alignment:center;TouchArea{enabled:!root.busy&&!root.loading;clicked=>{root.recurse(!root.recursive);}}}
+    }
+    if root.show-files:PermissionGrid{english:root.english;folder:false;enabled:!root.busy&&!root.loading;bits:root.file-bits;text-color:root.text-color;accent:root.accent;common:root.file-common;invalid:root.file-invalid;octal<=>root.file-octal;bit(b,on)=>{root.bit(false,b,on);}edit(t)=>{root.octal(false,t);}reset=>{root.reset(false);}}
+    if root.has-directories:PermissionGrid{english:root.english;folder:true;enabled:!root.busy&&!root.loading;bits:root.directory-bits;text-color:root.text-color;accent:root.accent;common:root.directory-common;invalid:root.directory-invalid;octal<=>root.directory-octal;bit(b,on)=>{root.bit(true,b,on);}edit(t)=>{root.octal(true,t);}reset=>{root.reset(true);}}
+    Text{text:root.english?"— means mixed or unavailable. Untouched bits and special bits are preserved. Links are skipped. Cancellation retains completed changes.":"— 表示混合或未知状态。未修改位和特殊权限位保留，链接跳过；取消保留已完成修改。";color:root.text-color;wrap:word-wrap;}
+    if root.error!="":Text{text:root.error;color:root.text-color;wrap:word-wrap;}
+   }
+  }
+  HorizontalBox{height:32px;Button{text:root.english?"Reload":"重新读取";enabled:!root.busy&&!root.loading;clicked=>{root.retry();}}Rectangle{horizontal-stretch:1;}cancel-button:=Button{text:root.english?"Cancel":"取消";enabled:!root.busy;clicked=>{root.cancel();}}Button{text:root.english?"Apply":"应用";enabled:root.can-apply;clicked=>{root.submit();}}}
+ }
+}

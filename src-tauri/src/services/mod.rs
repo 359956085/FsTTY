@@ -6,6 +6,7 @@ pub(crate) mod broker_service;
 mod command_history_service;
 mod connection_manager;
 mod connection_paths;
+pub(crate) mod credential_management;
 mod credential_service;
 mod device_metrics_service;
 mod device_service;
@@ -43,3 +44,7 @@ mod gui_state;
 pub use gui_state::AppState;
 #[cfg(not(feature = "tauri-ui"))]
 pub type AppState = RuntimeServices;
+
+pub(crate) mod mcp_client_config;
+
+pub(crate) mod mcp_transport;

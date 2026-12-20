@@ -1,5 +1,5 @@
 //! Legacy GUI-owned services wrap the same business graph.
-use super::{AppUpdateService, RuntimeServices, SettingsService};
+use super::{AppUpdateService, RuntimeServices};
 use std::path::PathBuf;
 #[cfg(feature = "tauri-ui")]
 #[derive(Clone)]
@@ -31,7 +31,11 @@ impl AppState {
     pub fn new(directory: PathBuf) -> Self {
         Self::from_runtime(RuntimeServices::new(directory))
     }
-    pub(crate) fn for_stdio(directory: PathBuf, settings: SettingsService) -> Self {
-        Self::from_runtime(RuntimeServices::for_stdio(directory, settings))
+}
+
+#[cfg(feature = "tauri-ui")]
+impl From<AppState> for RuntimeServices {
+    fn from(state: AppState) -> Self {
+        state.runtime
     }
 }

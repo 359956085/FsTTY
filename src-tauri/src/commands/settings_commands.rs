@@ -1,31 +1,22 @@
 use crate::local_agent_setup::{LocalAgentHttpConfig, LocalAgentTransport};
+#[cfg(test)]
 use crate::mcp_runtime::McpStdioLaunchSpec;
 use crate::models::{
     AppError, AppSettings, FontFamilyPreference, Language, McpCommandPolicy, McpGroupPermission,
     ShortcutSettings, TerminalColorScheme, ThemePreference, UpdateSourcePreference,
 };
+use crate::services::mcp_client_config::{
+    build_mcp_http_client_config, build_mcp_stdio_client_config,
+};
 use crate::services::AppState;
-use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-const MCP_HTTP_CLIENT_HOST_PLACEHOLDER: &str = "<FSTTY_HOST_IP>";
 const MCP_HTTP_LISTEN_HOST: &str = "0.0.0.0";
-const PROJECT_URL: &str = "https://github.com/359956085/FsTTY";
+const PROJECT_URL: &str = fstty_core::about::PROJECT_URL;
 
-#[derive(Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum McpClientTarget {
-    GenericJson,
-    Codex,
-    Claude,
-    Cursor,
-    VsCode,
-    GeminiCli,
-    Dsh,
-}
-
+pub use crate::services::mcp_client_config::McpClientTarget;
 #[tauri::command]
 pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, AppError> {
     let settings = state
@@ -254,96 +245,36 @@ async fn update_mcp_settings_locked(
     http_port: u16,
     group_permissions: Vec<McpGroupPermission>,
 ) -> Result<AppSettings, AppError> {
-    let previous = state
-        .settings_service
-        .lock()
-        .map_err(|_| AppError::Internal("设置服务锁定失败".to_owned()))?
-        .get();
     let previous_permissions = state
         .mcp_command_policy_service
         .lock()
-        .map_err(|_| AppError::Internal("MCP 策略服务锁定失败".to_owned()))?
+        .map_err(|_| AppError::Internal("MCP policy service unavailable".into()))?
         .list_permissions()?;
     let permissions = state
         .mcp_command_policy_service
         .lock()
-        .map_err(|_| AppError::Internal("MCP 策略服务锁定失败".to_owned()))?
+        .map_err(|_| AppError::Internal("MCP policy service unavailable".into()))?
         .replace_all(group_permissions)?;
-    let http_token = if http_enabled {
-        match crate::mcp::get_or_create_http_token(state).await {
-            Ok(token) => Some(token),
-            Err(error) => {
-                restore_mcp_permissions(state, previous_permissions.clone())?;
-                return Err(error);
-            }
-        }
-    } else {
-        None
-    };
-    let settings_result = {
-        let mut service = state
-            .settings_service
-            .lock()
-            .map_err(|_| AppError::Internal("设置服务锁定失败".to_owned()))?;
-        service.update_mcp_transport(enabled, http_enabled, http_port)
-    };
-    let mut settings = match settings_result {
-        Ok(settings) => settings,
-        Err(error) => {
-            restore_mcp_permissions(state, previous_permissions.clone())?;
-            return Err(error);
+    let mut settings = match crate::services::mcp_transport::replace_locked(
+        state,
+        enabled,
+        http_enabled,
+        http_port,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            restore_mcp_permissions(state, previous_permissions)?;
+            return Err(e);
         }
     };
     settings.mcp_group_permissions = permissions.clone();
     state
         .settings_service
         .lock()
-        .map_err(|_| AppError::Internal("设置服务锁定失败".to_owned()))?
+        .map_err(|_| AppError::Internal("Settings unavailable".into()))?
         .set_mcp_permissions_in_memory(permissions);
-    if settings.mcp_http_enabled {
-        let token = http_token
-            .ok_or_else(|| AppError::Internal("启用 MCP HTTP 服务时未能读取访问令牌".to_owned()))?;
-        let runtime_result =
-            if state.mcp_http_runtime.running_port().await == Some(settings.mcp_http_port) {
-                if state.mcp_http_runtime.update_token(token.to_string()).await {
-                    Ok(())
-                } else {
-                    state
-                        .mcp_http_runtime
-                        .start(state.clone(), settings.mcp_http_port, token.to_string())
-                        .await
-                }
-            } else {
-                state
-                    .mcp_http_runtime
-                    .start(state.clone(), settings.mcp_http_port, token.to_string())
-                    .await
-            };
-        if let Err(error) = runtime_result {
-            log::error!(
-                "MCP HTTP 服务切换失败：port={}，error={error}",
-                settings.mcp_http_port
-            );
-            restore_mcp_permissions(state, previous_permissions)?;
-            state
-                .settings_service
-                .lock()
-                .map_err(|_| AppError::Internal("设置服务锁定失败".to_owned()))?
-                .update_mcp_transport(
-                    previous.mcp_enabled,
-                    previous.mcp_http_enabled,
-                    previous.mcp_http_port,
-                )?;
-            return Err(error);
-        }
-        log::info!("MCP HTTP 服务运行：port={}", settings.mcp_http_port);
-    } else {
-        state.mcp_http_runtime.stop().await;
-        log::info!("MCP HTTP 服务已停止");
-    }
-    if previous.mcp_enabled != settings.mcp_enabled {
-        log::info!("MCP stdio 服务状态变更：enabled={}", settings.mcp_enabled);
-    }
     Ok(settings)
 }
 
@@ -396,57 +327,6 @@ pub async fn get_mcp_http_client_config(
         .get();
     let token = crate::mcp::get_or_create_http_token(&state).await?;
     build_mcp_http_client_config(settings.mcp_http_port, token.as_str(), client_target)
-}
-
-fn build_mcp_http_client_config(
-    http_port: u16,
-    token: &str,
-    client_target: McpClientTarget,
-) -> Result<String, AppError> {
-    let url = format!("http://{MCP_HTTP_CLIENT_HOST_PLACEHOLDER}:{http_port}/mcp");
-    let authorization = format!("Bearer {token}");
-    match client_target {
-        McpClientTarget::Codex => Ok(format!(
-            "[mcp_servers.fstty]\nurl = {}\nhttp_headers = {{ Authorization = {} }}",
-            toml_string(&url),
-            toml_string(&authorization)
-        )),
-        McpClientTarget::VsCode => pretty_json(&serde_json::json!({
-            "servers": {
-                "fstty": {
-                    "type": "http",
-                    "url": url,
-                    "headers": { "Authorization": authorization }
-                }
-            }
-        })),
-        McpClientTarget::GeminiCli => pretty_json(&serde_json::json!({
-            "mcpServers": {
-                "fstty": {
-                    "httpUrl": url,
-                    "headers": { "Authorization": authorization }
-                }
-            }
-        })),
-        McpClientTarget::Claude => pretty_json(&serde_json::json!({
-            "mcpServers": {
-                "fstty": {
-                    "type": "http",
-                    "url": url,
-                    "headers": { "Authorization": authorization }
-                }
-            }
-        })),
-        McpClientTarget::Dsh => build_dsh_http_client_config(&url, &authorization),
-        McpClientTarget::GenericJson | McpClientTarget::Cursor => pretty_json(&serde_json::json!({
-            "mcpServers": {
-                "fstty": {
-                    "url": url,
-                    "headers": { "Authorization": authorization }
-                }
-            }
-        })),
-    }
 }
 
 fn mcp_http_listen_address(http_port: u16) -> String {
@@ -580,92 +460,6 @@ async fn run_local_agent_operation<T: Send + 'static>(
 #[tauri::command]
 pub fn get_mcp_permission_catalog() -> Vec<crate::mcp::McpPermissionCatalogEntry> {
     crate::mcp::permission_catalog()
-}
-
-fn build_mcp_stdio_client_config(
-    launch: &McpStdioLaunchSpec,
-    client_target: McpClientTarget,
-) -> Result<String, AppError> {
-    let command = &launch.command;
-    let args = &launch.args;
-    match client_target {
-        McpClientTarget::Codex => Ok(format!(
-            "[mcp_servers.fstty]\ncommand = {}\nargs = [{}]",
-            toml_string(command),
-            args.iter()
-                .map(|argument| toml_string(argument))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-        McpClientTarget::VsCode => pretty_json(&serde_json::json!({
-            "servers": {
-                "fstty": {
-                    "type": "stdio",
-                    "command": command,
-                    "args": args
-                }
-            }
-        })),
-        McpClientTarget::Dsh => build_dsh_stdio_client_config(launch),
-        McpClientTarget::GenericJson
-        | McpClientTarget::Claude
-        | McpClientTarget::Cursor
-        | McpClientTarget::GeminiCli => pretty_json(&serde_json::json!({
-            "mcpServers": {
-                "fstty": {
-                    "command": command,
-                    "args": args
-                }
-            }
-        })),
-    }
-}
-
-fn build_dsh_stdio_client_config(launch: &McpStdioLaunchSpec) -> Result<String, AppError> {
-    let command = yaml_json_value(&launch.command)?;
-    let args = yaml_json_value(&launch.args)?;
-    Ok(format!(
-        "- insert:\n    - id: mcp-fstty\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: fstty\n        transport: stdio\n        command: {command}\n        args: {args}"
-    ))
-}
-
-fn build_dsh_http_client_config(url: &str, authorization: &str) -> Result<String, AppError> {
-    let url = yaml_json_value(url)?;
-    let authorization = yaml_json_value(authorization)?;
-    Ok(format!(
-        "- insert:\n    - id: mcp-fstty\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: fstty\n        transport: streamable-http\n        url: {url}\n        headers:\n          Authorization: {authorization}"
-    ))
-}
-
-fn yaml_json_value<T: Serialize + ?Sized>(value: &T) -> Result<String, AppError> {
-    serde_json::to_string(value)
-        .map_err(|_| AppError::Internal("无法生成 dsh MCP 客户端配置".to_owned()))
-}
-
-fn pretty_json(value: &impl Serialize) -> Result<String, AppError> {
-    serde_json::to_string_pretty(value)
-        .map_err(|_| AppError::Internal("无法生成 MCP 客户端配置".to_owned()))
-}
-
-fn toml_string(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len() + 2);
-    encoded.push('"');
-    for character in value.chars() {
-        match character {
-            '\\' => encoded.push_str("\\\\"),
-            '"' => encoded.push_str("\\\""),
-            '\n' => encoded.push_str("\\n"),
-            '\r' => encoded.push_str("\\r"),
-            '\t' => encoded.push_str("\\t"),
-            character if character.is_control() => {
-                use std::fmt::Write;
-                let _ = write!(encoded, "\\u{:04X}", character as u32);
-            }
-            character => encoded.push(character),
-        }
-    }
-    encoded.push('"');
-    encoded
 }
 
 #[derive(serde::Serialize)]

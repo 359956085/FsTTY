@@ -122,6 +122,11 @@ impl InputGate {
         self.0.subscribe()
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileConnection {
+    pub target: fstty_core::remote_browser::Target,
+    pub home: String,
+}
 struct TerminalState {
     id: Uuid,
     source_key: String,
@@ -129,6 +134,7 @@ struct TerminalState {
     restarting: AtomicBool,
     activity: AtomicU64,
     session: OnceLock<Session>,
+    files: OnceLock<FileConnection>,
     snapshot: watch::Sender<Snapshot>,
     stop: watch::Sender<bool>,
     input_gate: InputGate,
@@ -236,6 +242,12 @@ impl TerminalHandle {
     pub fn output_stats(&self) -> Option<slint_term_transport::OutputStats> {
         self.0.session.get().map(|s| s.output_stats())
     }
+    /// GUI files use this immutable live connection, never a saved profile lookup.
+    pub fn file_connection(&self) -> Option<FileConnection> {
+        (!self.is_local() && self.accepts_input())
+            .then(|| self.0.files.get().cloned())
+            .flatten()
+    }
     pub fn generation(&self) -> Option<u64> {
         self.0.session.get().map(|s| s.generation)
     }
@@ -330,10 +342,10 @@ pub struct Workspace {
     executor: tokio::runtime::Handle,
     registry: Arc<Mutex<Registry>>,
     shutdown: fstty_core::CloseCoordinator,
-    allow_clipboard: bool,
 }
 #[derive(Default)]
 struct Registry {
+    allow_clipboard: bool,
     stopping: bool,
     terminals: HashMap<Uuid, TerminalHandle>,
     order: Vec<Uuid>,
@@ -349,9 +361,26 @@ impl Workspace {
             history_writer: history_writer::Writer::new(host.clone(), &executor),
             host,
             executor,
-            registry: Default::default(),
+            registry: Arc::new(Mutex::new(Registry {
+                allow_clipboard,
+                ..Default::default()
+            })),
             shutdown: Default::default(),
-            allow_clipboard,
+        }
+    }
+    pub fn remote_clipboard_allowed(&self) -> bool {
+        self.registry.lock().unwrap().allow_clipboard
+    }
+    pub fn set_remote_clipboard(&self, allowed: bool) {
+        let mut registry = self.registry.lock().unwrap();
+        if registry.allow_clipboard == allowed {
+            return;
+        }
+        registry.allow_clipboard = allowed;
+        for terminal in registry.terminals.values() {
+            if let Some(screen) = terminal.screen() {
+                screen.lock().unwrap().allow_remote_clipboard(allowed);
+            }
         }
     }
     pub fn confirm_integration(
@@ -450,6 +479,7 @@ impl Workspace {
             restarting: AtomicBool::new(false),
             activity: AtomicU64::new(0),
             session: OnceLock::new(),
+            files: OnceLock::new(),
             snapshot,
             stop: watch::channel(false).0,
             input_gate: Default::default(),
@@ -467,7 +497,6 @@ impl Workspace {
         let handle = terminal.clone();
         let host = self.host.clone();
         let history_writer = self.history_writer.clone();
-        let allow_clipboard = self.allow_clipboard;
         let registry = self.registry.clone();
         self.executor.spawn(async move {
             let guard = CompletionGuard {
@@ -478,7 +507,6 @@ impl Workspace {
                 target,
                 host.clone(),
                 receiver,
-                allow_clipboard,
                 registry,
                 history_writer,
             )
@@ -759,7 +787,6 @@ async fn drive(
     target: Open,
     host: Arc<dyn Host>,
     mut input: mpsc::Receiver<QueuedInput>,
-    allow_clipboard: bool,
     registry: Arc<Mutex<Registry>>,
     history_writer: Arc<history_writer::Writer>,
 ) -> io::Result<()> {
@@ -790,12 +817,29 @@ async fn drive(
             #[cfg(feature = "sdk-next")]
             terminal.set_history_pool(slint_term_core::HistoryPool::shared());
             terminal.detach(slint_term_core::HistoryPool::shared());
-            terminal.allow_remote_clipboard(allow_clipboard);
+            terminal.allow_remote_clipboard(registry_guard.allow_clipboard);
             if let Some(token) = &opened.local_token {
                 terminal.integration().set_local_token(token);
             }
         }
         handle.0.session.set(session.clone()).ok();
+        if !opened.local {
+            if let Some(remote) = &opened.remote {
+                handle
+                    .0
+                    .files
+                    .set(FileConnection {
+                        target: fstty_core::remote_browser::Target {
+                            tab: handle.id(),
+                            generation: session.generation,
+                            connection: connection.id.clone(),
+                        },
+                        home: crate::remote_shell::home(&remote.home_path)
+                            .unwrap_or_else(|| "/".into()),
+                    })
+                    .ok();
+            }
+        }
         handle.0.snapshot.send_modify(|s| {
             s.title = opened.title;
             s.remote_shell = integration.status();
@@ -872,7 +916,7 @@ async fn drive(
                 Some(SessionEvent::ClosedByUser) => break Phase::Closed,
                 Some(SessionEvent::Error(error)) => break Phase::Failed(error.to_string()),
                 Some(SessionEvent::ClipboardWrite { generation, view_epoch, text }) => {
-                    let _ = handle.0.view_events.send(ViewEvent::Clipboard { generation, epoch: view_epoch, text });
+                    if registry.lock().unwrap().allow_clipboard { let _ = handle.0.view_events.send(ViewEvent::Clipboard { generation, epoch: view_epoch, text }); }
                 },
                 Some(SessionEvent::Terminal(event)) => match event {
                     TerminalEvent::Title(title) => handle.0.snapshot.send_modify(|s| s.title = title.chars().filter(|c| !c.is_control()).take(256).collect()),

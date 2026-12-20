@@ -1,0 +1,41 @@
+import {VerticalBox,HorizontalBox,LineEdit,Button,ScrollView} from "std-widgets.slint";
+export component FileEditDialog inherits Rectangle{
+ in property<bool> moving;in property<bool> english;in property<bool> rename;in property<bool> busy;in property<bool> can-save;in property<bool> invalid;in property<string> path;in property<string> error;in-out property<string> value;
+ in property<color> surface;in property<color> text-color;in property<color> error-color;in property<color> accent;
+ callback cancel();callback submit();callback edit(string);callback focused(int);
+ public function focus-action(i:int){if i==0{input.focus();}else if i==1{cancel.focus();}else{save.focus();}}
+ out property<float> save-x:(save.absolute-position.x+save.width/2)/1px;out property<float> save-y:(save.absolute-position.y+save.height/2)/1px;
+ out property<string> observed:input.text;out property<bool> input-focused:input.has-focus;
+ background:root.surface;border-width:1px;border-color:root.accent;border-radius:6px;
+ VerticalBox{padding:20px;spacing:14px;
+  Text{text:root.moving?(root.english?"Move remote entry":"移动远程条目"):root.rename?(root.english?"Rename":"重命名"):(root.english?"New directory":"新建目录");font-size:20px;font-weight:700;color:root.text-color;}
+  if root.moving:Text{text:root.path;overflow:elide;accessible-label:root.path;color:root.text-color;}
+  if !root.moving:Text{text:root.path;color:root.text-color;wrap:word-wrap;}
+  Text{text:root.moving?(root.english?"Destination directory":"目标目录"):(root.english?"Name":"名称");color:root.text-color;}
+  input:=LineEdit{text<=>root.value;enabled:!root.busy;edited=>{root.edit(self.text);}accepted=>{if root.can-save&&!root.busy{root.submit();}}changed has-focus=>{if self.has-focus{root.focused(0);}}}
+  if root.invalid:Text{text:root.moving?(root.english?"Enter a different absolute directory outside the source subtree.":"请输入其他绝对目录，不能移动到自身或子目录。"):(root.english?"Enter a name without / or control characters; . and .. are not allowed.":"请输入不含 / 或控制字符的名称，不能使用 . 或 ..。");color:root.error-color;wrap:word-wrap;}
+  Text{text:root.moving?(root.english?"Keeps the name and directory contents on this connection. The destination must exist. Existing targets are not overwritten.":"在当前连接内保留名称和目录内容；目标目录必须存在，不覆盖同名目标。"):(root.english?"Leading and trailing spaces are removed. Existing targets are not overwritten.":"首尾空格会移除，不覆盖同名目标。");color:root.text-color;wrap:word-wrap;}
+  if root.busy:Text{text:root.english?"Saving…":"正在保存…";color:root.text-color;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  HorizontalBox{Rectangle{horizontal-stretch:1;}cancel:=Button{text:root.english?"Cancel":"取消";enabled:!root.busy;clicked=>{root.cancel();}changed has-focus=>{if self.has-focus{root.focused(1);}}}save:=Button{text:root.moving?(root.english?"Move":"移动"):(root.english?"Save":"保存");enabled:root.can-save&&!root.busy;clicked=>{root.submit();}changed has-focus=>{if self.has-focus{root.focused(2);}}}}
+ }
+}
+export component DeleteConfirm inherits Rectangle{
+ in property<bool> english;in property<bool> busy;in property<bool> can-save;in property<bool> stopping;in property<bool> attempted;in property<int> remaining;in property<string> summary;in property<[string]> rows;in property<string> path;in property<string> error;
+ in property<color> surface;in property<color> text-color;in property<color> error-color;in property<color> accent;
+ callback cancel();callback submit();callback focused(int);
+ public function focus-action(i:int){if i==2{save.focus();}else{cancel.focus();}}
+ out property<float> save-x:(save.absolute-position.x+save.width/2)/1px;out property<float> save-y:(save.absolute-position.y+save.height/2)/1px;
+ background:root.surface;border-width:1px;border-color:root.accent;border-radius:6px;
+ VerticalBox{padding:20px;spacing:12px;
+  Text{text:root.english?"Delete remote entries":"删除远程条目";font-size:20px;font-weight:700;color:root.text-color;}
+  Text{text:root.path;overflow:elide;accessible-label:root.path;color:root.text-color;}
+  Text{text:root.english?"Permanently deletes the selected entries and directory contents. This cannot be undone. Symbolic links are not followed.":"将永久删除所选条目及目录内容，不能撤销；不跟随符号链接。";color:root.error-color;wrap:word-wrap;}
+  Text{text:root.summary;color:root.text-color;wrap:word-wrap;}
+  ScrollView{vertical-stretch:1;min-height:40px;VerticalBox{padding:0px;spacing:10px;for row in root.rows:Text{text:row;color:root.text-color;wrap:word-wrap;}}}
+  if root.busy:Text{text:root.stopping?(root.english?"Stopping…":"正在停止…"):(root.english?"Deleting…":"正在删除…");color:root.text-color;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  Text{text:root.english?"Stop waits for the current SFTP request, then stops further deletions. Completed deletions remain. Failed directories may already be partly deleted.":"停止会等待当前 SFTP 请求返回，再停止后续删除；已删除内容不恢复，失败目录可能已部分删除。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{Rectangle{horizontal-stretch:1;}cancel:=Button{text:root.busy?(root.english?"Stop":"停止"):(root.attempted?(root.english?"Close":"关闭"):(root.english?"Cancel":"取消"));enabled:!root.busy||!root.stopping;clicked=>{root.cancel();}changed has-focus=>{if self.has-focus{root.focused(1);}}}save:=Button{text:(root.attempted?(root.english?"Retry remaining":"重试未完成项"):(root.english?"Delete":"删除"))+" ("+root.remaining+")";enabled:root.can-save&&!root.busy;clicked=>{root.submit();}changed has-focus=>{if self.has-focus{root.focused(2);}}}}
+ }
+}

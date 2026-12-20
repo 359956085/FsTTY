@@ -1,0 +1,17 @@
+// Use the same left origin for byte progress and disk usage.
+export component ProgressTrack inherits Rectangle {
+    in property<float> ratio;
+    in property<color> accent;
+    out property<float> fill-start: (bar.absolute-position.x - root.absolute-position.x) / 1px;
+    out property<float> fill-ratio: bar.width / max(1px, root.width);
+
+    height: 4px;
+    background: root.accent.with-alpha(0.15);
+    bar := Rectangle {
+        x: 0px;
+        width: root.width * clamp(root.ratio, 0, 1);
+        height: root.height;
+        background: root.accent;
+        border-radius: root.border-radius;
+    }
+}

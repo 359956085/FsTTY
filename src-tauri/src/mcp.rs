@@ -2,7 +2,7 @@ use crate::mcp_transfer::{http_base_url, McpTransferRuntime};
 #[cfg(test)]
 use crate::models::McpGroupPermission;
 use crate::models::{AppSettings, Language, StoredSession};
-use crate::services::AppState;
+use crate::services::RuntimeServices as AppState;
 #[cfg(test)]
 use axum::http::{header, HeaderMap, StatusCode};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};

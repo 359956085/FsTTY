@@ -103,36 +103,49 @@ pub async fn list_directory(path: &str) -> Result<LocalUploadDirectory, AppError
         truncated,
     })
 }
-// Anchor once to the explicitly selected destination; reject links in descendants.
-pub(crate) async fn ensure_directory(root: &Path, relative: &Path) -> Result<PathBuf, AppError> {
-    let metadata = tokio::fs::symlink_metadata(root)
+pub(crate) async fn check_download_directory(path: &Path) -> Result<(), AppError> {
+    let metadata = tokio::fs::symlink_metadata(path)
         .await
-        .map_err(|e| AppError::Validation(e.to_string()))?;
-    if is_link(&metadata) || !metadata.is_dir() {
-        return Err(AppError::Conflict("本地目标目录已变化".into()));
+        .map_err(|e| AppError::Validation(format!("无法检查本地保存目录：{e}")))?;
+    require_directory(&metadata)
+}
+
+fn require_directory(metadata: &std::fs::Metadata) -> Result<(), AppError> {
+    if is_link(metadata) || !metadata.is_dir() {
+        return Err(AppError::Validation("本地目标目录已变化或是链接".into()));
     }
+    Ok(())
+}
+
+// Only a directory entry in the manifest may create its own leaf. File workers
+// must not recreate a parent removed while queued or waiting for confirmation.
+pub(crate) async fn resolve_download_directory(
+    root: &Path,
+    relative: &Path,
+    create_leaf: bool,
+) -> Result<(), AppError> {
+    check_download_directory(root).await?;
     let mut path = root.to_owned();
-    for component in relative.components() {
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
         let Component::Normal(name) = component else {
             return Err(AppError::Validation("目录路径越界".into()));
         };
         path.push(name);
         match tokio::fs::symlink_metadata(&path).await {
-            Ok(meta) if !is_link(&meta) && meta.is_dir() => {}
-            Ok(_) => return Err(AppError::Conflict("本地目标不是普通目录".into())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(meta) => require_directory(&meta)?,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && create_leaf
+                    && components.peek().is_none() =>
+            {
                 tokio::fs::create_dir(&path)
                     .await
                     .map_err(|e| AppError::Persistence(format!("无法创建本地目录：{e}")))?;
-                let meta = tokio::fs::symlink_metadata(&path)
-                    .await
-                    .map_err(|e| AppError::Persistence(e.to_string()))?;
-                if is_link(&meta) || !meta.is_dir() {
-                    return Err(AppError::Conflict("本地目录已变化".into()));
-                }
+                check_download_directory(&path).await?;
             }
             Err(e) => return Err(AppError::Persistence(format!("无法检查本地目录：{e}"))),
         }
     }
-    Ok(path)
+    Ok(())
 }

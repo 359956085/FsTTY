@@ -1,12 +1,118 @@
 import {Icons, IconButton} from "icons.slint";
 import {VerticalBox,HorizontalBox,LineEdit,Button,ScrollView} from "std-widgets.slint";
 export struct HistoryRow{id:string,command:string,date:string,token:string}
+component HistoryGrip inherits FocusScope {
+    in property<bool> horizontal;
+    in property<bool> vertical;
+    in property<color> accent;
+    in property<length> current-w;
+    in property<length> current-h;
+    in property<length> limit-w;
+    in property<length> limit-h;
+    callback save-size(int, int);
+    private property<length> start-x;
+    private property<length> start-y;
+    private property<length> start-w;
+    private property<length> start-h;
+    out property<length> preview-w;
+    out property<length> preview-h;
+    out property<bool> dragging;
+
+    accessible-role: slider;
+    accessible-value: (root.horizontal ? root.current-w : root.current-h) / 1px;
+    accessible-value-minimum: root.horizontal ? 220 : 180;
+    accessible-value-maximum: (root.horizontal ? root.limit-w : root.limit-h) / 1px;
+    accessible-value-step: 16;
+    accessible-action-increment => { root.adjust(16px, 16px); }
+    accessible-action-decrement => { root.adjust(-16px, -16px); }
+    function adjust(dx: length, dy: length) {
+        root.save-size(root.horizontal && dx != 0px ? round(clamp(root.current-w + dx, 220px, root.limit-w) / 1px) : 0,
+                       root.vertical && dy != 0px ? round(clamp(root.current-h + dy, 180px, root.limit-h) / 1px) : 0);
+    }
+    changed has-focus => { if !root.has-focus { root.dragging = false; } }
+    key-pressed(e) => {
+        if root.dragging || e.modifiers.control || e.modifiers.alt || e.modifiers.meta || e.modifiers.shift { return reject; }
+        if root.horizontal && (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+            root.adjust(e.text == Key.LeftArrow ? -16px : 16px, 0px);
+            return accept;
+        }
+        if root.vertical && (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+            root.adjust(0px, e.text == Key.DownArrow ? -16px : 16px);
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        width: root.horizontal ? 3px : 36px;
+        height: root.vertical ? 3px : 36px;
+        x: (parent.width - self.width)/2;
+        y: (parent.height - self.height)/2;
+        border-radius: 1.5px;
+        background: root.has-focus || drag.has-hover ? root.accent : root.accent.with-alpha(0.32);
+    }
+    drag := TouchArea {
+        mouse-cursor: root.horizontal && root.vertical ? nesw-resize : root.horizontal ? ew-resize : ns-resize;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.focus();
+                root.start-x = self.absolute-position.x + self.mouse-x;
+                root.start-y = self.absolute-position.y + self.mouse-y;
+                root.start-w = root.current-w;
+                root.start-h = root.current-h;
+                root.preview-w = root.start-w;
+                root.preview-h = root.start-h;
+                root.dragging = true;
+            }
+            if e.kind == PointerEventKind.cancel { root.dragging = false; }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging {
+                root.save-size(root.horizontal && root.preview-w != root.start-w ? round(root.preview-w / 1px) : 0,
+                               root.vertical && root.preview-h != root.start-h ? round(root.preview-h / 1px) : 0);
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging && self.pressed {
+                root.preview-w = clamp(root.start-w + self.absolute-position.x + self.mouse-x - root.start-x, 220px, root.limit-w);
+                root.preview-h = clamp(root.start-h + root.start-y - self.absolute-position.y - self.mouse-y, 180px, root.limit-h);
+            }
+        }
+    }
+}
 export component HistoryPanel inherits Rectangle{
+ in-out property<int> saved-width;
+ in-out property<int> saved-height;
+ in property<length> width-limit;
+ in property<length> height-limit;
+ out property<bool> resizing-focus: top-grip.has-focus || right-grip.has-focus || corner.has-focus;
+ width: min(root.width-limit, corner.dragging ? corner.preview-w : right-grip.dragging ? right-grip.preview-w : root.saved-width * 1px);
+ height: min(root.height-limit, corner.dragging ? corner.preview-h : top-grip.dragging ? top-grip.preview-h : root.saved-height * 1px);
+ function commit-size(w: int, h: int) {
+    if w > 0 {root.saved-width = w;}
+    if h > 0 {root.saved-height = h;}
+ }
  in property<[HistoryRow]> rows;in property<int> active;in property<bool> english;in property<bool> busy;in property<bool> loading;in property<bool> more;
  in property<color> surface;in property<color> text-color;in property<color> accent;
  in-out property<string> query;in property<string> error;callback query-change(string);callback choose(string,string);callback older();callback cancel();callback move(int);
  public function focus-search(){search.focus();}public function focus-list(){keys.focus();}
- public function reveal-active(){if root.active>=0{scroll.content-y=clamp(scroll.content-y, -max(0px,root.active*44px+44px-scroll.height), -min(root.active*44px,max(0px,root.rows.length*44px-scroll.height)));}}
+ private property<length> list-height: scroll.visible-height;
+ private property<length> previous-height;
+ private property<length> active-top: root.active * 44px + scroll.content-y;
+ out property<bool> active-visible: root.active >= 0 && root.active-top >= -0.5px && root.active-top + 44px <= root.list-height + 0.5px;
+ public function reveal-active() {
+    if root.active >= 0 && root.active < root.rows.length && root.list-height > 0px {
+        let top = root.active * 44px;
+        let limit = max(0px, root.rows.length * 44px - root.list-height);
+        scroll.content-y = clamp(scroll.content-y, -min(top, limit), -max(0px, top + 44px - root.list-height));
+    }
+ }
+ changed list-height => {
+    // Keep a previously visible selection in view, respecting manual scrolling.
+    if root.list-height < root.previous-height && root.active-top >= -0.5px
+        && root.active-top + 44px <= root.previous-height + 0.5px {
+        root.reveal-active();
+    }
+    root.previous-height = root.list-height;
+ }
  background:root.surface;border-width:1px;border-color:root.accent.with-alpha(0.4);border-radius:6px;
  keys:=FocusScope{key-pressed(e)=>{if e.text==Key.Escape{root.cancel();return accept;}if e.text==Key.UpArrow||e.text==Key.DownArrow{root.move(e.text==Key.UpArrow ? -1:1);return accept;}if e.text==Key.Home||e.text==Key.End{root.move(e.text==Key.Home ? -2:2);return accept;}if e.text==Key.Return&&root.active>=0&&root.active<root.rows.length{let item=root.rows[root.active];root.choose(item.id,item.token);return accept;}return reject;}
  VerticalBox{padding:8px;spacing:6px;
@@ -19,6 +125,27 @@ export component HistoryPanel inherits Rectangle{
   }}
   if root.loading||root.busy||root.rows.length==0: Text{text:root.busy ? (root.english ? "Applying…" : "正在填入…") : root.loading ? (root.english ? "Loading…" : "正在加载…") : (root.english ? "No commands" : "暂无命令");color:root.text-color;}
   if root.error!="": Text{text:root.error;color:root.text-color;wrap:word-wrap;}
-  Text{text:root.english ? "Select to fill; press Enter in the terminal to run." : "选择后填入，需在终端按回车执行。";color:root.text-color.with-alpha(0.7);font-size:11px;wrap:word-wrap;}
+  if root.height >= 240px: Text{text:root.english ? "Select to fill; press Enter in the terminal to run." : "选择后填入，需在终端按回车执行。";color:root.text-color.with-alpha(0.7);font-size:11px;wrap:word-wrap;}
  }}
+ top-grip := HistoryGrip {
+    x:0px;y:0px;width:parent.width - 12px;height:8px;vertical:true;
+    accessible-label:root.english ? "History height" : "历史命令高度";
+    current-w:root.width;current-h:root.height;accent:root.accent;
+    limit-w:root.width-limit;limit-h:root.height-limit;
+    save-size(w,h)=>{root.commit-size(w,h);}
+ }
+ right-grip := HistoryGrip {
+    x:parent.width - 8px;y:12px;width:8px;height:parent.height - 12px;horizontal:true;
+    accessible-label:root.english ? "History width" : "历史命令宽度";
+    current-w:root.width;current-h:root.height;accent:root.accent;
+    limit-w:root.width-limit;limit-h:root.height-limit;
+    save-size(w,h)=>{root.commit-size(w,h);}
+ }
+ corner := HistoryGrip {
+    x:parent.width - 12px;y:0px;width:12px;height:12px;horizontal:true;vertical:true;
+    accessible-label:root.english ? "History size" : "历史命令尺寸";
+    current-w:root.width;current-h:root.height;accent:root.accent;
+    limit-w:root.width-limit;limit-h:root.height-limit;
+    save-size(w,h)=>{root.commit-size(w,h);}
+ }
 }

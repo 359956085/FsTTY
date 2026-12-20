@@ -153,3 +153,110 @@ fn choices_and_information_export_preserve_values_without_secrets() {
     });
     assert_eq!(session_info(&ssh), "Server me@host");
 }
+
+#[tokio::test]
+async fn invalid_download_destination_requests_never_reach_platform() {
+    let f = fake();
+    let c = Controller::new(f.clone(), tokio::runtime::Handle::current());
+    for name in ["", "..", "dir/file", "dir\\file", "bad\0name"] {
+        assert!(c
+            .start(Request::TransferDestination {
+                owner: 1,
+                suggested_name: Some(name.into()),
+                english: true
+            })
+            .is_err());
+    }
+    assert!(c
+        .start(Request::TransferDestination {
+            owner: 0,
+            suggested_name: None,
+            english: true
+        })
+        .is_err());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn download_destination_cancel_and_error_remain_distinct_and_retryable() {
+    let f = fake();
+    f.gate.send_replace(true);
+    let c = Controller::new(f.clone(), tokio::runtime::Handle::current());
+    *f.result.lock().unwrap() = Ok(Outcome::TransferDestination(None));
+    let request = || Request::TransferDestination {
+        owner: 1,
+        suggested_name: Some("中文.bin".into()),
+        english: false,
+    };
+    c.start(request()).unwrap();
+    c.wait().await;
+    assert_eq!(
+        c.status().completed.unwrap().1.unwrap(),
+        Outcome::TransferDestination(None)
+    );
+    *f.result.lock().unwrap() = Err(AppError::Internal("chooser failed".into()));
+    c.start(request()).unwrap();
+    c.wait().await;
+    assert!(c.status().completed.unwrap().1.is_err());
+    *f.result.lock().unwrap() = Ok(Outcome::TransferDestination(Some("destination".into())));
+    c.start(request()).unwrap();
+    c.wait().await;
+    assert_eq!(
+        c.status().completed.unwrap().1.unwrap(),
+        Outcome::TransferDestination(Some("destination".into()))
+    );
+}
+
+#[tokio::test]
+async fn observed_destination_survives_later_desktop_requests_and_dropped_observer_does_not_block_shutdown(
+) {
+    let f = fake();
+    f.gate.send_replace(true);
+    let c = Controller::new(f.clone(), tokio::runtime::Handle::current());
+    *f.result.lock().unwrap() = Ok(Outcome::TransferDestination(Some(
+        "frozen-destination".into(),
+    )));
+    let first = c
+        .start_observed(Request::TransferDestination {
+            owner: 1,
+            suggested_name: Some("name".into()),
+            english: true,
+        })
+        .unwrap();
+    c.wait().await;
+    *f.result.lock().unwrap() = Ok(Outcome::Copied);
+    let second = c.start_observed(Request::CopyText("copy".into())).unwrap();
+    drop(second);
+    c.shutdown().await;
+    assert_eq!(
+        first.result().unwrap().unwrap(),
+        Outcome::TransferDestination(Some("frozen-destination".into()))
+    );
+    assert!(matches!(
+        c.status().completed,
+        Some((_, Ok(Outcome::Copied)))
+    ));
+}
+
+#[tokio::test]
+async fn log_folder_is_single_flight_and_observer_survives_other_desktop_results() {
+    let f = fake();
+    let c = Controller::new(f.clone(), tokio::runtime::Handle::current());
+    *f.result.lock().unwrap() = Err(AppError::Internal("opener refused".into()));
+    let first = c.start_observed(Request::OpenLogDirectory).unwrap();
+    assert!(c.start(Request::OpenLogDirectory).is_err());
+    f.gate.send_replace(true);
+    c.wait().await;
+    assert!(first.result().unwrap().is_err());
+    *f.result.lock().unwrap() = Ok(Outcome::LogDirectoryOpened);
+    let retry = c.start_observed(Request::OpenLogDirectory).unwrap();
+    c.wait().await;
+    *f.result.lock().unwrap() = Ok(Outcome::Copied);
+    c.start(Request::CopyText("later".into())).unwrap();
+    c.wait().await;
+    assert_eq!(
+        retry.result().unwrap().unwrap(),
+        Outcome::LogDirectoryOpened
+    );
+    c.shutdown().await;
+    assert!(c.start(Request::OpenLogDirectory).is_err());
+}

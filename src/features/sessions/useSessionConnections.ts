@@ -422,10 +422,12 @@ export function useSessionConnections({
           if (terminalJob.direction === "download") return;
           const runtime = runtimesRef.current[terminalJob.runtimeId];
           if (runtime?.connection?.connectionId === terminalJob.connectionId) {
-            void loadFiles(
+            // The automatic refresh must not clear recovery information.
+            void remoteFilesControllerRef.current!.loadFiles(
               terminalJob.runtimeId,
               terminalJob.connectionId,
               runtime.currentPath,
+              terminalJob.direction === "upload" ? terminalJob.message ?? undefined : undefined,
             );
           }
         },
@@ -450,7 +452,7 @@ export function useSessionConnections({
         throw error;
       }
     },
-    [loadFiles, updateRuntime],
+    [updateRuntime],
   );
 
   useEffect(() => {

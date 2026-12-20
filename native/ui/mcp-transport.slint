@@ -1,0 +1,56 @@
+import {VerticalBox,HorizontalBox,CheckBox,Button,LineEdit,ComboBox,TextEdit,ScrollView} from "std-widgets.slint";
+export component McpTransportPanel inherits ScrollView {
+ in property<bool> english;in property<bool> locked;in property<bool> busy;in property<bool> confirmed;in property<bool> stdio;in property<bool> http;in property<string> port;in property<string> status;in property<string> error;in property<color> text-color;in property<color> error-color;
+ in property<bool> agent-busy;in property<string> agent-message;in property<string> agent-error;callback guide(bool);callback setup(bool);
+ callback action(int,bool);callback edit(string);callback commit(string);callback config(bool);callback permissions();
+ public function focus-default(){reload.focus();}public function refresh(){stdio.checked=root.stdio;http.checked=root.http;if !port.has-focus{port.text=root.port;}}
+ public function focus-port(){root.content-y=-max(0px,root.content-height - root.height);port.focus();}
+ out property<float> stdio-x:(stdio.absolute-position.x+stdio.width/2)/1px;out property<float> stdio-y:(stdio.absolute-position.y+stdio.height/2)/1px;
+ out property<bool> actual-stdio:stdio.checked;out property<bool> actual-http:http.checked;out property<string> actual-port:port.text;
+ VerticalBox{padding:24px;spacing:16px;
+  Text{text:"MCP";font-size:22px;font-weight:700;color:root.text-color;}
+  Button{text:root.english?"Group permissions":"分组权限";enabled:!root.locked&&!root.busy;clicked=>{root.permissions();}}
+  reload:=Button{text:root.english?"Read transport status":"读取传输状态";enabled:!root.locked&&!root.busy;clicked=>{root.action(0,false);}}
+  if root.busy:Text{text:root.english?"Working…":"正在处理…";color:root.text-color;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  if !root.confirmed:Text{text:root.english?"Read current settings before making changes.":"请先读取并确认当前设置，再进行修改。";color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english?"STDIO service":"STDIO 服务";font-weight:700;color:root.text-color;}
+  HorizontalBox{stdio:=CheckBox{checked:root.stdio;enabled:root.confirmed&&!root.busy&&!root.locked;toggled=>{root.action(1,self.checked);}}Text{text:root.english?"Enable local Agent access through STDIO":"允许本地 Agent 通过 STDIO 访问";color:root.text-color;wrap:word-wrap;horizontal-stretch:1;}}
+  Text{text:root.english?"New requests use the saved switch. This native preview reads the existing launcher and does not replace the installed STDIO runtime.":"新请求使用已保存的开关。原生预览读取现有启动器，不替换已安装的 STDIO 运行时。";color:root.text-color;wrap:word-wrap;}
+  Button{text:root.english?"STDIO client configuration":"STDIO 客户端配置";enabled:root.confirmed&&!root.busy&&!root.locked;clicked=>{root.config(false);}}
+  Button{text:root.english?"Copy Agent guide":"复制 Agent 使用指南";enabled:!root.locked&&!root.busy&&!root.agent-busy;clicked=>{root.guide(false);}}
+  Button{text:root.english?"Configure local Agents · STDIO":"一键配置本地 Agent · STDIO";enabled:root.confirmed&&!root.locked&&!root.busy&&!root.agent-busy;clicked=>{root.setup(false);}}
+  Text{text:root.english?"HTTP service":"HTTP 服务";font-weight:700;color:root.text-color;}
+  HorizontalBox{http:=CheckBox{checked:root.http;enabled:root.confirmed&&!root.busy&&!root.locked;toggled=>{root.action(2,self.checked);}}Text{text:root.english?"Enable HTTP access for local and remote Agents":"允许本地及远程 Agent 通过 HTTP 访问";color:root.text-color;wrap:word-wrap;horizontal-stretch:1;}}
+  Text{text:root.status;color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english?"HTTP listens on all interfaces. Protect the port with your firewall and keep the bearer token private.":"HTTP 监听所有网络接口。请通过防火墙保护端口，并妥善保管访问令牌。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{Text{text:root.english?"Port":"端口";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}port:=LineEdit{width:140px;text:root.port;enabled:root.confirmed&&!root.busy&&!root.locked;edited(t)=>{root.edit(t);}accepted=>{root.commit(self.text);}changed has-focus=>{if !self.has-focus{root.commit(self.text);}}}}
+  Text{text:root.english?"1–65535. Press Enter or leave the field to save.":"1～65535，回车或失焦后保存。";color:root.text-color;wrap:word-wrap;}
+  Button{text:root.english?"Reset HTTP token":"重置 HTTP 令牌";enabled:root.confirmed&&!root.busy&&!root.locked;clicked=>{root.action(4,false);}}
+  Button{text:root.english?"HTTP client configuration":"HTTP 客户端配置";enabled:root.confirmed&&!root.busy&&!root.locked;clicked=>{root.config(true);}}
+  Button{text:root.english?"Copy Agent guide":"复制 Agent 使用指南";enabled:!root.locked&&!root.busy&&!root.agent-busy;clicked=>{root.guide(true);}}
+  Button{text:root.english?"Configure local Agents · HTTP":"一键配置本地 Agent · HTTP";enabled:root.confirmed&&!root.locked&&!root.busy&&!root.agent-busy;clicked=>{root.setup(true);}}
+  if root.agent-message!="":Text{text:root.agent-message;color:root.text-color;wrap:word-wrap;}
+  if root.agent-error!="":Text{text:root.agent-error;color:root.error-color;wrap:word-wrap;}
+  Text{text:root.english?"Changes save immediately. Group permission drafts are saved separately.":"传输修改即时保存；分组权限草稿仍需单独保存。";color:root.text-color;wrap:word-wrap;}
+  Rectangle{min-height:16px;vertical-stretch:1;}
+ }
+}
+export component McpConfigDialog inherits Rectangle {
+ in property<bool> english;in property<bool> http;in property<bool> busy;in property<int> client;in property<string> preview;in property<string> error;in property<color> surface;in property<color> text-color;in property<color> error-color;in property<color> accent;
+ callback close();callback select(int);callback copy();callback retry();callback focused(int);
+ out property<string> actual-text:preview.text;out property<int> actual-client:client.current-index;
+ public function focus-action(i:int){if i==0{close.focus();}else if i==1{client.focus();}else if i==2{preview.focus();}else if i==3{retry.focus();}else{copy.focus();}}
+ public function refresh(){client.current-index=root.client;}
+ background:root.surface;border-color:root.accent;border-width:1px;border-radius:6px;
+ VerticalBox{padding:16px;spacing:12px;
+  HorizontalBox{Text{text:root.http?(root.english?"HTTP client configuration":"HTTP 客户端配置"):(root.english?"STDIO client configuration":"STDIO 客户端配置");color:root.text-color;font-size:20px;font-weight:700;horizontal-stretch:1;wrap:word-wrap;}close:=Button{text:"×";clicked=>{root.close();}changed has-focus=>{if self.has-focus{root.focused(0);}}}}
+  client:=ComboBox{model:["JSON","Codex","Claude","Cursor","VS Code / GitHub Copilot","Gemini CLI","dsh (DeepSeek Harness)"];current-index:root.client;enabled:!root.busy;selected(_)=>{root.select(self.current-index);}changed has-focus=>{if self.has-focus{root.focused(1);}}}
+  preview:=TextEdit{text:root.preview;read-only:true;vertical-stretch:1;min-height:100px;wrap:no-wrap;changed has-focus=>{if self.has-focus{root.focused(2);}}}
+  if root.busy:Text{text:root.english?"Loading…":"正在读取…";color:root.text-color;}
+  if root.client==6:Text{text:root.english?"Paste this YAML into your dsh configuration.":"将这段 YAML 添加到 dsh 配置。";color:root.text-color;wrap:word-wrap;}
+  if root.http:Text{text:root.english?"Contains a bearer token. Replace <FSTTY_HOST_IP> with the reachable host address. Resetting the token invalidates existing client configurations.":"配置包含访问令牌。请将 <FSTTY_HOST_IP> 替换为可访问的主机地址；重置令牌后需更新客户端配置。";color:root.text-color;wrap:word-wrap;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  HorizontalBox{retry:=Button{text:root.english?"Retry":"重试";enabled:!root.busy;clicked=>{root.retry();}changed has-focus=>{if self.has-focus{root.focused(3);}}}copy:=Button{text:root.english?"Copy configuration":"复制配置";enabled:!root.busy&&root.preview!="";clicked=>{root.copy();}changed has-focus=>{if self.has-focus{root.focused(4);}}}}
+ }
+}

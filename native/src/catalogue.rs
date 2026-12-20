@@ -20,6 +20,10 @@ impl Store<Preferences> for HostStore {
         Box::pin(self.0.save_workspace_preferences(value))
     }
 }
+pub type CredentialStores = (
+    Arc<dyn fstty_core::credential_management::Store>,
+    Arc<dyn fstty_core::session_editor::Store>,
+);
 struct DesktopPlatform(NativeHost);
 impl fstty_core::desktop_actions::Platform for DesktopPlatform {
     fn perform(
@@ -33,6 +37,16 @@ pub struct Runtime {
     pub window: crate::window_preferences::Runtime,
     pub layout: crate::workspace_state::Runtime,
     pub history: crate::history::Runtime,
+    pub files: crate::files::Runtime,
+    pub devices: fstty_core::device_panel::Controller,
+    pub general: fstty_core::general_settings::Controller,
+    pub startup: fstty_core::startup::Controller,
+    pub mcp_permissions: fstty_core::mcp_permissions::Controller,
+    pub agent_setup: fstty_core::agent_setup::Controller,
+    pub mcp_transport: fstty_core::mcp_transport::Controller,
+    pub policy_files: fstty_core::policy_files::Controller,
+    pub credentials: fstty_core::credential_management::Controller,
+    credential_revision: std::cell::Cell<u64>,
     pub desktop: fstty_core::desktop_actions::Controller,
     catalogue: RefCell<Catalogue>,
     pub sessions: fstty_core::session_editor::Controller,
@@ -53,10 +67,24 @@ struct State {
     english: bool,
 }
 impl Runtime {
+    pub fn refresh_credentials(&self) {
+        let s = self.credentials.status();
+        if !s.busy
+            && s.mutation_revision != self.credential_revision.get()
+            && !self.sessions.status().busy
+            && self
+                .sessions
+                .submit(fstty_core::session_editor::Action::Refresh)
+                .is_ok()
+        {
+            self.credential_revision.set(s.mutation_revision);
+        }
+    }
     fn available(&self) -> bool {
         let s = self.sessions.status();
         !s.busy && !s.stale && !self.desktop.status().busy && self.metadata_error.borrow().is_none()
     }
+    #[cfg(feature = "sdk-next")]
     pub fn new(
         host: &NativeHost,
         groups: Vec<WorkspaceSessionGroup>,
@@ -64,16 +92,34 @@ impl Runtime {
         workspace: crate::runtime::Workspace,
         platform: Option<Arc<dyn fstty_core::desktop_actions::Platform>>,
     ) -> Result<Rc<Self>, AppError> {
+        Self::new_with_credentials(host, groups, executor, workspace, platform, None, None)
+    }
+    pub fn new_with_credentials(
+        host: &NativeHost,
+        groups: Vec<WorkspaceSessionGroup>,
+        executor: tokio::runtime::Handle,
+        workspace: crate::runtime::Workspace,
+        platform: Option<Arc<dyn fstty_core::desktop_actions::Platform>>,
+        credential_stores: Option<CredentialStores>,
+        startup: Option<Arc<dyn fstty_core::startup::Platform>>,
+    ) -> Result<Rc<Self>, AppError> {
         let (prefs, load_error) = match host.workspace_preferences() {
             Ok(p) => (p, None),
             Err(e) => (Preferences::default(), Some(e.to_string())),
         };
+        let (credential_store, session_store): CredentialStores =
+            credential_stores.unwrap_or_else(|| {
+                (
+                    Arc::new(host.clone()),
+                    Arc::new(crate::session_editor::Backend {
+                        host: host.clone(),
+                        workspace,
+                    }),
+                )
+            });
         let sessions = fstty_core::session_editor::Controller::new(
             groups.clone(),
-            Arc::new(crate::session_editor::Backend {
-                host: host.clone(),
-                workspace,
-            }),
+            session_store,
             executor.clone(),
         );
         let desktop = fstty_core::desktop_actions::Controller::new(
@@ -84,6 +130,49 @@ impl Runtime {
             window: crate::window_preferences::Runtime::new(host.clone(), executor.clone()),
             layout: crate::workspace_state::Runtime::new(host.clone(), executor.clone()),
             history: crate::history::Runtime::new(host.clone(), executor.clone()),
+            files: crate::files::Runtime::new(
+                Arc::new(host.clone()),
+                Arc::new(host.clone()),
+                Arc::new(host.clone()),
+                Arc::new(host.clone()),
+                Arc::new(host.clone()),
+                executor.clone(),
+            ),
+            devices: fstty_core::device_panel::Controller::new(
+                Arc::new(host.clone()),
+                executor.clone(),
+            ),
+            credentials: fstty_core::credential_management::Controller::new(
+                credential_store,
+                executor.clone(),
+            ),
+            credential_revision: Default::default(),
+            agent_setup: fstty_core::agent_setup::Controller::new(
+                Arc::new(host.clone()),
+                executor.clone(),
+                host.agent_prompt(),
+            ),
+            mcp_transport: fstty_core::mcp_transport::Controller::new(
+                Arc::new(host.clone()),
+                executor.clone(),
+            ),
+            policy_files: fstty_core::policy_files::Controller::new(
+                Arc::new(host.clone()),
+                executor.clone(),
+            ),
+            mcp_permissions: fstty_core::mcp_permissions::Controller::new(
+                Arc::new(host.clone()),
+                executor.clone(),
+            ),
+            startup: fstty_core::startup::Controller::new(
+                startup.unwrap_or_else(|| Arc::new(host.clone())),
+                executor.clone(),
+            ),
+            general: fstty_core::general_settings::Controller::new(
+                fstty_core::general_settings::Values::from(&host.settings()?),
+                Arc::new(host.clone()),
+                executor.clone(),
+            ),
             desktop,
             catalogue: RefCell::new(Catalogue::new(groups)?),
             sessions,
@@ -232,6 +321,13 @@ impl Ui {
         ui.set_list_locked(
             prefs.saving || self.runtime.load_error.is_some() || sessions.busy || sessions.stale,
         );
+        {
+            let mut state = self.runtime.state.borrow_mut();
+            if state.english != ui.get_settings_english() {
+                state.english = ui.get_settings_english();
+                state.revision = None;
+            }
+        }
         let english = self.runtime.state.borrow().english;
         let issue = self
             .runtime

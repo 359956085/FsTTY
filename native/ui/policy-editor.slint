@@ -1,0 +1,46 @@
+import {VerticalBox,HorizontalBox,Button,CheckBox,ComboBox,LineEdit,ScrollView} from "std-widgets.slint";
+export struct PolicyRuleRow{index:int,kind:int,pattern:string}
+component RuleRow inherits Rectangle{
+ in property<int> inspect-serial;in property<int> inspect-rule;
+ changed inspect-serial=>{if root.value.index==root.inspect-rule{root.observed(root.value.index,pattern.text,type.current-index);}}
+ in property<PolicyRuleRow> value;in property<bool> english;in property<bool> busy;in property<color> text-color;in property<int> refresh-serial;in property<int> focus-action;in property<int> focus-serial;
+ callback kind(int,int);callback pattern(int,string);callback remove(int);callback focused(int);callback observed(int,string,int);
+ height:58px;
+ public function refresh(){type.current-index=root.value.kind;type.current-value=root.value.kind==0?(root.english?"Exact":"精确匹配"):(root.english?"Glob":"通配符");if !pattern.has-focus{pattern.text=root.value.pattern;}root.observed(root.value.index,pattern.text,type.current-index);}
+ changed value=>{root.refresh();}changed refresh-serial=>{root.refresh();}
+ changed focus-serial=>{if root.focus-action==8+root.value.index*3{type.focus();}else if root.focus-action==9+root.value.index*3{pattern.focus();}else if root.focus-action==10+root.value.index*3{remove.focus();}}
+ HorizontalBox{padding:4px;spacing:8px;
+  type:=ComboBox{width:132px;model:root.english?["Exact","Glob"]:["精确匹配","通配符"];current-index:root.value.kind;enabled:!root.busy;selected(_)=>{root.kind(root.value.index,self.current-index);}changed has-focus=>{if self.has-focus{root.focused(8+root.value.index*3);}}}
+  pattern:=LineEdit{text:root.value.pattern;enabled:!root.busy;min-width:0px;horizontal-stretch:1;placeholder-text:root.value.kind==0?"pwd":"ls *";edited(t)=>{root.pattern(root.value.index,t);}changed has-focus=>{if self.has-focus{root.focused(9+root.value.index*3);}}}
+  remove:=Button{text:root.english?"Delete":"删除";enabled:!root.busy;clicked=>{root.remove(root.value.index);}changed has-focus=>{if self.has-focus{root.focused(10+root.value.index*3);}}}
+ }
+}
+export component PolicyEditor inherits Rectangle{
+ in property<bool> english;in property<bool> busy;in property<bool> effective;in property<bool> policy-enabled;in property<bool> stale;in property<int> mode-index;in property<string> group;in property<string> error;in property<string> message;
+ in property<[PolicyRuleRow]> rows;in property<color> surface;in property<color> text-color;in property<color> error-color;in property<color> accent;
+ in property<int> inspect-rule;out property<string> actual-pattern;out property<int> actual-kind;
+ changed inspect-rule=>{root.refresh();}
+ property<int> inspect-serial;public function observe(){root.inspect-serial+=1;}
+ property<int> refresh-serial;property<int> focus-index;property<int> focus-serial;
+ callback close();callback enabled(bool);callback mode(int);callback add();callback kind(int,int);callback pattern(int,string);callback remove(int);callback confirm();callback file(bool);callback focused(int);
+ public function refresh(){toggle.checked=root.policy-enabled;mode.current-index=root.mode-index;mode.current-value=root.mode-index==0?(root.english?"Allowlist":"白名单"):(root.english?"Denylist":"黑名单");root.refresh-serial+=1;}
+ public function focus-action(a:int){root.focus-index=a;root.focus-serial+=1;if a>=8{rules.content-y=clamp(-(root.rows.length - 1 - floor((a - 8)/3))*58px,-max(0px,rules.content-height - rules.height),0px);}else if a==0{close.focus();}else if a==1{toggle.focus();}else if a==2{mode.focus();}else if a==3{add.focus();}else if a==4{import.focus();}else if a==5{export.focus();}else if a==6{confirm.focus();}else if a==7{cancel.focus();}}
+ out property<bool> actual-enabled:toggle.checked;out property<int> actual-mode:mode.current-index;out property<bool> confirm-enabled:confirm.enabled;
+ background:root.surface;border-width:1px;border-color:root.accent;border-radius:6px;
+ VerticalBox{padding:16px;spacing:12px;
+  HorizontalBox{Text{text:root.english?"Advanced command policy":"高级命令策略";color:root.text-color;font-size:20px;font-weight:700;horizontal-stretch:1;}close:=Button{text:"×";enabled:!root.busy;clicked=>{root.close();}changed has-focus=>{if self.has-focus{root.focused(0);}}}}
+  Text{text:root.group;color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{toggle:=CheckBox{text:"";accessible-label:root.english?"Enable command policy":"启用命令策略";checked:root.policy-enabled;enabled:!root.busy;toggled=>{root.enabled(self.checked);}changed has-focus=>{if self.has-focus{root.focused(1);}}}Text{text:root.english?"Enable command policy":"启用命令策略";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;TouchArea{enabled:!root.busy;clicked=>{toggle.focus();root.enabled(!toggle.checked);}}}mode:=ComboBox{width:156px;model:root.english?["Allowlist","Denylist"]:["白名单","黑名单"];current-index:root.mode-index;enabled:!root.busy;selected(_)=>{root.mode(self.current-index);}changed has-focus=>{if self.has-focus{root.focused(2);}}}}
+  Text{text:root.english?(root.effective?"This policy takes effect after the permission draft is saved.":"Access, command execution and this policy must all be enabled for rules to take effect."):(root.effective?"保存分组权限后，此策略生效。":"需要同时启用访问、命令执行及本策略，规则才会生效。");color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english?"Rules are checked for each supported command-chain segment. Glob supports * and ?. It is not a shell sandbox; script contents are not checked recursively.":"规则逐段检查支持的命令链。通配符支持 * 和 ?；这不是 Shell 沙盒，不递归检查脚本内部内容。";color:root.text-color;wrap:word-wrap;}
+  if root.rows.length==0:Text{text:root.mode-index==0?(root.english?"Empty allowlist: no commands are allowed when active.":"空白名单：生效时不允许执行任何命令。"):(root.english?"Empty denylist: commands are not restricted by these rules.":"空黑名单：不通过这些规则限制命令。");color:root.text-color;wrap:word-wrap;}
+  rules:=ScrollView{vertical-stretch:1;min-height:70px;VerticalBox{spacing:0px;padding:0px;for row in root.rows:RuleRow{inspect-serial:root.inspect-serial;inspect-rule:root.inspect-rule;value:row;english:root.english;busy:root.busy;text-color:root.text-color;refresh-serial:root.refresh-serial;focus-action:root.focus-index;focus-serial:root.focus-serial;kind(i,k)=>{root.kind(i,k);}pattern(i,t)=>{root.pattern(i,t);}remove(i)=>{root.remove(i);}focused(a)=>{root.focused(a);}observed(i,p,k)=>{if i==root.inspect-rule{root.actual-pattern=p;root.actual-kind=k;}}}}}
+  HorizontalBox{add:=Button{text:root.english?"Add rule":"新增规则";enabled:!root.busy&&root.rows.length<1000;clicked=>{root.add();}changed has-focus=>{if self.has-focus{root.focused(3);}}}import:=Button{text:root.english?"Import JSON":"导入 JSON";enabled:!root.busy;clicked=>{root.file(false);}changed has-focus=>{if self.has-focus{root.focused(4);}}}export:=Button{text:root.english?"Export JSON":"导出 JSON";enabled:!root.busy;clicked=>{root.file(true);}changed has-focus=>{if self.has-focus{root.focused(5);}}}}
+  if root.busy:Text{text:root.english?"Working…":"正在处理…";color:root.text-color;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  if root.message!="":Text{text:root.message;color:root.text-color;wrap:word-wrap;}
+  if root.stale:Text{text:root.english?"Permission draft changed. Close and reopen the policy editor.":"分组权限草稿已变化，请关闭后重新打开策略编辑。";color:root.error-color;wrap:word-wrap;}
+  Text{text:root.english?"Confirm merges into the draft. Save permissions on the MCP page to apply it.":"确认仅合并到草稿；请在 MCP 页面点击“保存权限”应用。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{Rectangle{horizontal-stretch:1;}cancel:=Button{text:root.english?"Cancel":"取消";enabled:!root.busy;clicked=>{root.close();}changed has-focus=>{if self.has-focus{root.focused(7);}}}confirm:=Button{text:root.english?"Confirm":"确认";enabled:!root.busy&&!root.stale;clicked=>{root.confirm();}changed has-focus=>{if self.has-focus{root.focused(6);}}}}
+ }
+}

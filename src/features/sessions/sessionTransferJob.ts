@@ -94,11 +94,14 @@ export function createTransferJobSubscription(
       speedTracker = createTransferSpeedTracker();
     }
     const speed = speedTracker.update(job.transferredBytes, performance.now());
+    const terminal = ["completed", "cancelled", "failed"].includes(job.state);
     options.updateRuntime(job.runtimeId, (runtime) => ({
       ...runtime,
       error:
         job.state === "failed" ||
-        (job.state === "completed" && job.message && job.failed > 0)
+        (job.state === "completed" && job.failed > 0) ||
+        (terminal && job.direction === "upload" && job.message) ||
+        (job.state === "cancelled" && job.direction === "download" && job.message)
           ? job.message ?? runtime.error
           : runtime.error,
       transfer: {
@@ -133,7 +136,6 @@ export function createTransferJobSubscription(
     }
     latestConflict = job.state === "waitingForConflict" ? job : null;
 
-    const terminal = ["completed", "cancelled", "failed"].includes(job.state);
     if (terminal && !terminalHandled) {
       terminalHandled = true;
       options.onTerminal(job);

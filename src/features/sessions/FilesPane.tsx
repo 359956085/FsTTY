@@ -413,11 +413,12 @@ export function FilesPane({
   const itemProgress = transfer?.itemTotal
     ? Math.min(100, Math.round((transfer.processedItems ?? 0) / transfer.itemTotal * 100))
     : 0;
+  const measuredPercent = transfer?.direction !== "permissions" && transfer?.totalBytes
+    ? Math.min(100, Math.round(transfer.transferredBytes / transfer.totalBytes * 100))
+    : itemProgress;
   const progressPercent = transfer?.state === "completed" ? 100
-    : transfer?.direction === "permissions" ? itemProgress
-    : transfer?.totalBytes
-      ? Math.min(100, Math.round(transfer.transferredBytes / transfer.totalBytes * 100))
-      : itemProgress;
+    : transfer?.direction === "download" ? Math.min(99, measuredPercent)
+    : measuredPercent;
   const displayedSpeed =
     transferRunning &&
     transfer &&
@@ -1291,7 +1292,9 @@ export function FilesPane({
             <strong>
               {transfer.phase === "scanning" && transferRunning ? t("fileManagement.scanning") : transfer.direction === "permissions" ? t("fileManagement.permissions") : transfer.direction === "download" && transfer.batchTotal && transfer.batchTotal > 1
                 ? t("sessions.downloadBatchProgress", {
-                    completed: (transfer.downloaded ?? 0) + (transfer.skipped ?? 0) + (transfer.failed ?? 0),
+                    completed: transfer.totalFiles !== undefined && transfer.batchIndex !== undefined
+                      ? transfer.batchIndex
+                      : (transfer.downloaded ?? 0) + (transfer.skipped ?? 0) + (transfer.failed ?? 0),
                     total: transfer.batchTotal,
                   })
                 : transfer.fileName}

@@ -1,3 +1,21 @@
+import {AgentSetupDialog,AgentRow} from "agent-setup.slint";
+export {AgentRow}
+import {McpConfigDialog} from "mcp-transport.slint";
+import {PolicyEditor,PolicyRuleRow} from "policy-editor.slint";
+export {PolicyRuleRow} from "policy-editor.slint";
+export {McpPermissionRow} from "mcp-permissions.slint";
+import {McpPermissionRow} from "mcp-permissions.slint";
+import {ReleaseHistoryDialog,ReleaseRow} from "about.slint";
+export {ReleaseRow} from "about.slint";
+import {CredentialDialog,CredentialRow} from "credentials.slint";
+import {DevicePanel,MetricSegment} from "devices.slint";
+export {MetricSegment}
+import {PermissionEditor,PermissionBit} from "permissions.slint";
+export {PermissionBit}
+import {UploadPicker} from "upload-picker.slint";
+import {FileEditDialog,DeleteConfirm} from "file-edit.slint";
+import {FilePanel,FileRow,FileBreadcrumb} from "files.slint";
+export {FileRow,FileBreadcrumb} from "files.slint";
 import {Icons, IconButton} from "icons.slint";
 import {HistoryConfirmation} from "history-settings.slint";
 import {LightweightDialog} from "lightweight-dialog.slint";
@@ -25,6 +43,21 @@ export component NativeWindow inherits Window {
     public function light-advance(back:bool){light-dialog.advance(back);}
     out property<int> light-focused:light-dialog.focused;
     public function focus-light-button(){if root.settings-open{settings.focus-light();}else{light-button.focus();}}
+    in-out property<int> settings-page;
+    in property<bool> about-auto;in property<int> about-source;in property<bool> about-opening;in property<bool> about-copied;in property<string> about-version;in property<string> about-project;in property<string> about-email;in property<string> about-error;
+    callback about-project-open();callback about-email-copy();callback about-history();callback about-auto-change(bool);callback about-source-change(int);callback about-history-close();
+    in property<bool> about-history-open;in property<[ReleaseRow]> about-rows;in-out property<int> about-history-focused;
+    out property<string> visible-about-error:settings.visible-about-error;
+    out property<bool> about-check-enabled:settings.about-check-enabled;
+    public function show-general(){settings.show-general();}
+    public function reset-release-history(){release-history.reset-scroll();}
+    public function show-about(){settings.show-about();}public function refresh-about-controls(){settings.refresh-about();}public function focus-about-history(){settings.focus-about-history();}public function focus-release-history(a:int){release-history.focus-action(a);}public function scroll-release-history(d:float){release-history.scroll(d);}
+    out property<bool> displayed-about-auto:settings.displayed-about-auto;out property<int> displayed-about-source:settings.displayed-about-source;out property<bool> about-trigger-focused:settings.about-history-focused;out property<length> about-history-offset:release-history.offset;
+    in property<bool> credentials-open;in property<bool> credentials-busy;in property<bool> credentials-loaded;in property<bool> credentials-available;in property<bool> credentials-required;in property<bool> credentials-batch;
+    in property<string> credentials-error;in property<string> credentials-message;in property<[CredentialRow]> credentials-rows;in-out property<int> credentials-focused;
+    out property<bool> credential-settings-focused:settings.credential-settings-focused;
+    callback credentials-show();callback credentials-close();callback credentials-refresh();callback credentials-repair();callback credentials-batch-migrate();callback credentials-migrate(string,string);
+    public function focus-credential-action(a:int){credential-dialog.focus-action(a);}public function focus-credential-settings(){settings.focus-credentials();}
     in property<bool> manage-busy;in property<bool> manage-loaded;in-out property<bool> manage-dedupe;in property<string> manage-count;in property<string> manage-duplicates;in property<string> manage-result;in property<string> manage-error;in property<int> manage-confirm:-1;in property<string> manage-confirm-text;callback manage-action(int);callback manage-accept(bool);
     public function focus-manage(a:int){settings.focus-manage(a);}public function focus-manage-confirm(){manage-confirmation.focus-default();}public function manage-confirm-next(back:bool){manage-confirmation.next(back);}out property<int> manage-confirm-focused:manage-confirmation.focused;
     title: "FsTTY · Slint";
@@ -68,9 +101,9 @@ export component NativeWindow inherits Window {
     in property <[SessionRow]> list-rows;
     in property <bool> list-locked; in property <string> list-error;
     in-out property <string> list-query; in-out property <bool> list-favorites; in-out property <string> list-selected;
-    out property<bool> workspace-controls-focused:root.shell-confirm-open || shell-integration-button.has-focus || root.sidebar-controls-focused || root.manage-confirm>=0 || root.light-blocking || light-button.has-focus || root.group-open || root.editor-open || root.context-open || root.work-menu-open || root.history-open || root.tab-focus-key!="" || new-terminal.has-focus || settings-button.has-focus || session-list.controls-focused;
+    out property<bool> workspace-controls-focused:root.policy-open || root.about-history-open || root.credentials-open || root.file-edit-open || root.permission-open || root.upload-open || root.file-menu-open || root.shell-confirm-open || shell-integration-button.has-focus || root.sidebar-controls-focused || root.manage-confirm>=0 || root.light-blocking || light-button.has-focus || root.group-open || root.editor-open || root.context-open || root.work-menu-open || root.history-open || root.tab-focus-key!="" || new-terminal.has-focus || settings-button.has-focus || session-list.controls-focused || root.files-controls-focused;
     in property<color> accent-color:#3b82f6;
-    out property<bool> workspace-text-editing:session-list.text-editing;
+    out property<bool> workspace-text-editing:session-list.text-editing||root.files-path-focused;
     out property <bool> list-row-focused:session-list.row-focused;
     callback list-query-change(string);callback list-filter-change(bool);callback list-activate(string);callback list-toggle(string,bool);callback list-blur-terminal();
     in-out property<bool> group-open;in property<bool> group-delete;in property<string> group-original;in-out property<string> group-name;in property<int> group-count;in property<string> group-error;
@@ -90,6 +123,14 @@ export component NativeWindow inherits Window {
     public function focus-editor(){session-editor.focus-default();}
     public function focus-context(){context-menu.focus-default();}
     public function advance-context-focus(back:bool){context-menu.next(back);}out property<int> context-focused:context-menu.focused;
+    in-out property<int> history-width:640;
+    in-out property<int> history-height:380;
+    out property<bool> history-grip-focused:history-panel.resizing-focus;
+    out property<bool> history-active-visible:history-panel.active-visible;
+    out property<length> history-x:history-panel.absolute-position.x;
+    out property<length> history-y:history-panel.absolute-position.y;
+    out property<length> history-visible-width:history-panel.width;
+    out property<length> history-visible-height:history-panel.height;
     in-out property<bool> history-open;in property<bool> history-enabled;in property<bool> history-busy;in property<bool> history-loading;in property<bool> history-more;
     in property<[HistoryRow]> history-rows;in-out property<string> history-query;in property<string> history-error;in property<string> history-token;in property<int> history-active;
     callback history-toggle();callback history-cancel();callback history-query-change(string);callback history-older();callback history-choose(string,string);callback history-move(int);
@@ -97,6 +138,113 @@ export component NativeWindow inherits Window {
     in-out property<int> left-width:260;in-out property<bool> left-collapsed:false;in property<string> restored-tab-id;callback connect-tab(string);public function focus-restored(){connect-restored.focus();}
     public function resize-sidebar(value:int){root.left-width=clamp(value,220,420);}
     out property<bool> sidebar-controls-focused:sidebar-toggle.has-focus||sidebar-settings.has-focus||sidebar-resize.has-focus||connect-restored.has-focus;
+    in property<[McpPermissionRow]> mcp-rows;in property<bool> mcp-busy;in property<bool> mcp-saving;in property<bool> mcp-loaded;in property<bool> mcp-stale;in property<bool> mcp-dirty;in property<bool> mcp-saved;in property<string> mcp-error;in property<string> mcp-tools;
+    callback mcp-edit(string,int,bool);callback mcp-save();callback mcp-reload(bool);public function show-mcp(){settings.show-mcp();}public function refresh-mcp-controls(){settings.refresh-mcp();}
+    public function focus-mcp(){settings.focus-mcp();}
+    out property<float> mcp-access-x:settings.mcp-access-x;out property<float> mcp-access-y:settings.mcp-access-y;out property<bool> mcp-actual-access:settings.mcp-actual-access;
+    out property<bool> mcp-save-enabled:settings.mcp-save-enabled;out property<bool> mcp-reload-enabled:settings.mcp-reload-enabled;out property<bool> mcp-reload-focused:settings.mcp-reload-focused;
+    out property<string> focused-policy-group:settings.focused-policy-group;
+    in-out property<int> policy-focus;in-out property<int> policy-inspect-rule;out property<string> policy-actual-pattern:policy.actual-pattern;out property<int> policy-actual-kind:policy.actual-kind;
+    in property<bool> transport-confirmed;in property<bool> transport-busy;in property<bool> transport-stdio;in property<bool> transport-http;in property<string> transport-port;in property<string> transport-status;in property<string> transport-error;
+callback transport-action(int,bool);callback transport-edit(string);callback transport-commit(string);callback config-open-request(bool);
+public function focus-transport-port(){settings.focus-transport-port();}
+out property<float> transport-stdio-x:settings.transport-stdio-x;out property<float> transport-stdio-y:settings.transport-stdio-y;
+public function show-transports(){settings.show-transports();}public function refresh-transports(){settings.refresh-transports();}
+out property<bool> transport-actual-stdio:settings.transport-actual-stdio;out property<bool> transport-actual-http:settings.transport-actual-http;out property<string> transport-actual-port:settings.transport-actual-port;
+out property<string> config-actual-text:config.actual-text;out property<int> config-actual-client:config.actual-client;
+in property<bool> agent-open;in property<bool> agent-busy;in property<bool> agent-writing;in property<bool> agent-http;in property<bool> agent-can-configure;in property<bool> agent-runtime-ready;in property<string> agent-address;in property<string> agent-error;in property<string> agent-message;in property<[AgentRow]> agent-rows;callback agent-setup(bool);callback agent-guide(bool);callback agent-close();callback agent-refresh();callback agent-configure();callback agent-select(int,bool);callback agent-focused(int);public function observe-agent(){agent.observe();}public function refresh-agent(){agent.refresh();}public function focus-agent(i:int){agent.focus-action(i);}
+out property<float> agent-list-left:agent.list-left;out property<float> agent-list-right:agent.list-right;out property<float> agent-list-top:agent.list-top;out property<float> agent-list-bottom:agent.list-bottom;
+out property<int> agent-focus;out property<float> agent-first-x:agent.first-x;out property<float> agent-first-y:agent.first-y;out property<bool> agent-first-selected:agent.first-selected;out property<bool> agent-configure-enabled:agent.configure-enabled;out property<bool> agent-close-enabled:agent.close-enabled;
+in property<bool> config-open;in property<bool> config-http;in property<bool> config-busy;in property<int> config-client;in property<string> config-text;in property<string> config-error;callback config-close();callback config-select(int);callback config-copy();callback config-retry();callback config-focused(int);public function focus-config(i:int){config.focus-action(i);}public function refresh-config(){config.refresh();}
+in property<bool> policy-open;in property<bool> policy-busy;in property<bool> policy-effective;in property<bool> policy-enabled;in property<bool> policy-stale;in property<int> policy-mode;in property<string> policy-group;in property<string> policy-error;in property<string> policy-message;in property<[PolicyRuleRow]> policy-rules;
+    callback policy-open-group(string);callback policy-close();callback policy-enable(bool);callback policy-mode-change(int);callback policy-add();callback policy-kind(int,int);callback policy-pattern(int,string);callback policy-remove(int);callback policy-confirm();callback policy-file(bool);callback policy-focused(int);
+    public function observe-policy-controls(){policy.observe();}
+    public function refresh-policy-controls(){policy.refresh();}public function focus-policy(a:int){policy.focus-action(a);}public function focus-policy-trigger(g:string){settings.focus-policy-trigger(g);}
+    out property<bool> policy-actual-enabled:policy.actual-enabled;out property<int> policy-actual-mode:policy.actual-mode;out property<bool> policy-confirm-enabled:policy.confirm-enabled;
+    in property<bool> startup-enabled;in property<bool> startup-confirmed;in property<bool> startup-writable;in property<bool> startup-busy;in property<bool> startup-saving;in property<string> startup-error;
+    callback startup-change(bool);callback startup-retry();
+    out property<float> startup-toggle-x:settings.startup-toggle-x;out property<float> startup-toggle-y:settings.startup-toggle-y;out property<float> startup-retry-x:settings.startup-retry-x;out property<float> startup-retry-y:settings.startup-retry-y;
+    out property<bool> displayed-startup:settings.displayed-startup;out property<bool> startup-toggle-enabled:settings.startup-toggle-enabled;out property<bool> startup-retry-enabled:settings.startup-retry-enabled;out property<bool> startup-retry-focused:settings.startup-retry-focused;
+    public function refresh-startup-controls(){settings.refresh-startup();}public function focus-startup(){settings.focus-startup();}
+    in property<bool> general-busy;in property<int> general-language-index;in property<bool> general-highlight-enabled;in property<bool> general-clipboard-enabled;in property<bool> general-proxy-enabled;in-out property<string> general-proxy-address;in property<string> general-error;
+    out property<int> displayed-theme:settings.displayed-theme;out property<int> displayed-font:settings.displayed-font;out property<int> displayed-colors:settings.displayed-colors;
+    out property<float> general-highlight-x:settings.highlight-x;out property<float> general-highlight-y:settings.highlight-y;out property<bool> displayed-highlight:settings.displayed-highlight;out property<bool> displayed-clipboard:settings.displayed-clipboard;out property<bool> displayed-proxy:settings.displayed-proxy;
+    public function refresh-general-controls(){settings.refresh-general();}
+    public function refresh-settings-choices(){settings.refresh-choices();}
+    public function reveal-settings-top(){settings.show-top();}public function reveal-settings-proxy(){settings.show-proxy();}
+    in property<bool> general-log-inputs;in property<bool> log-directory-opening;in property<string> log-directory-error;callback general-log-inputs-change(bool);callback log-directory-open();
+    out property<bool> displayed-log-inputs:settings.displayed-log-inputs;out property<float> log-inputs-x:settings.log-inputs-x;out property<float> log-inputs-y:settings.log-inputs-y;
+    public function reveal-settings-logs(){settings.show-logs();}
+    callback general-language(int);callback general-highlight(bool);callback general-clipboard(bool);callback general-proxy-toggle(bool);callback general-proxy-commit();
+    out property<bool> device-os-tip-visible: device-panel.os-tip-visible;
+    out property<length> device-os-x: device-panel.os-x;
+    out property<length> device-os-y: device-panel.os-y;
+    in property<bool> device-available;in property<bool> device-loading;in property<string> device-cpu;in property<string> device-cores;in property<string> device-memory;in property<string> device-memory-capacity;in property<string> device-disk;in property<string> device-disk-capacity;in property<float> device-disk-ratio;in property<string> device-upload;in property<string> device-download;in property<string> device-os;in property<[MetricSegment]> device-cpu-plot;in property<[MetricSegment]> device-memory-plot;
+    in property<bool> file-edit-delete;in property<bool> file-edit-stopping;in property<bool> file-edit-attempted;in property<int> file-edit-remaining;in property<string> file-edit-summary;in property<[string]> file-edit-rows;
+    in property<bool> file-inline;
+    callback files-name-click(string,string,bool);
+    callback files-reset-name-click();
+    in property<bool> file-edit-move;in property<bool> file-edit-open;in property<bool> file-edit-rename;in property<bool> file-edit-busy;in property<bool> file-edit-can-save;in property<bool> file-edit-invalid;in property<string> file-edit-path;in property<string> file-edit-error;in-out property<string> file-edit-text;
+    callback file-edit-cancel();callback file-edit-submit();callback file-edit-change(string);in-out property<int> file-edit-focus:0;callback file-edit-focused(int);
+    public function focus-file-edit(i:int){if root.file-inline{inline-input.focus();inline-input.select-all();}else if root.file-edit-delete{delete-editor.focus-action(i);}else{file-editor.focus-action(i);}}out property<float> file-edit-save-x:root.file-edit-delete?delete-editor.save-x:file-editor.save-x;out property<float> file-edit-save-y:root.file-edit-delete?delete-editor.save-y:file-editor.save-y;
+    out property<string> file-edit-observed:root.file-inline ? inline-input.text : file-editor.observed;
+    out property<bool> file-edit-input-focused:root.file-inline ? inline-input.has-focus : file-editor.input-focused;
+    in property<bool> permission-open;in property<bool> permission-loading;in property<bool> permission-busy;in property<bool> permission-can-apply;in property<bool> permission-has-directories;in property<bool> permission-show-files;in property<bool> permission-recursive;in property<bool> permission-file-invalid;in property<bool> permission-directory-invalid;in property<string> permission-error;in property<string> permission-summary;in property<[string]> permission-entries;in property<[PermissionBit]> permission-file-bits;in property<[PermissionBit]> permission-directory-bits;in property<string> permission-file-common;in property<string> permission-directory-common;in-out property<string> permission-file-octal;in-out property<string> permission-directory-octal;
+    callback permission-cancel();callback permission-submit();callback permission-retry();callback permission-recurse(bool);callback permission-bit(bool,int,bool);callback permission-octal(bool,string);callback permission-reset(bool);public function focus-permission-cancel(){permission-editor.focus-cancel();}
+    in property<bool> upload-open;in property<bool> upload-busy;in property<bool> upload-loading;in property<bool> upload-truncated;in property<[FileRow]> upload-rows;in property<[FileRow]> upload-basket;in property<[WorkMenuItem]> upload-locations;in property<string> upload-remote;in property<string> upload-directory;in property<string> upload-error;in-out property<string> upload-path;in property<int> upload-active;
+    callback files-upload();callback upload-cancel();callback upload-submit();callback upload-navigate(string);callback upload-parent();callback upload-refresh();callback upload-select(string,string,bool,bool);callback upload-enter(string,string,bool);callback upload-remove(string);callback upload-clear();
+    out property<string> upload-hint:upload-picker.hint-text;
+    out property<length> upload-basket-x:upload-picker.basket-x;
+    out property<length> upload-basket-y:upload-picker.basket-y;
+    out property<length> upload-basket-offset:upload-picker.basket-offset;
+    out property<length> upload-basket-right:upload-picker.basket-right;
+    out property<length> upload-remove-right:upload-picker.remove-right;
+    public function reveal-upload-choice(index: int) { upload-picker.reveal-choice(index); }
+    out property<string> files-hint:file-panel.hint-text;
+    out property<length> files-job-name-x:file-panel.job-name-x;
+    out property<length> files-job-name-y:file-panel.job-name-y;
+    out property<int> upload-rendered-rows:upload-picker.rendered-rows;
+    out property<int> upload-page-rows:upload-picker.page-rows;
+    out property<int> files-page-rows:file-panel.page-rows;
+    out property<float> upload-rows-height:upload-picker.rows-height;
+    in-out property<length> upload-scroll-y;
+    out property<float> upload-rows-x:upload-picker.rows-x;out property<float> upload-rows-y:upload-picker.rows-y;
+    public function focus-upload-path(){upload-picker.focus-path();}public function focus-upload-list(){upload-picker.focus-list();}public function reset-upload-scroll(){upload-picker.reset-scroll();}public function reveal-upload-active(){upload-picker.reveal-active();}out property<bool> upload-list-focused:upload-picker.list-focused;
+    in property<bool> files-upload-enabled;in property<bool> files-job-visible;in property<bool> files-job-waiting;in property<bool> files-job-enabled;in property<string> files-job-id;in property<string> files-job-conflict;in property<string> files-job-name;in property<string> files-job-state;in property<string> files-job-error;in property<string> files-job-totals;in property<string> files-job-counts;in property<float> files-job-progress;in property<string> files-job-readout;callback files-job-action(string,string,int);
+    in-out property<bool> file-menu-open;in property<[WorkMenuItem]> file-menu-items;in property<int> file-menu-active;in property<float> file-menu-x;in property<float> file-menu-y;
+    callback file-menu-action(int,string);callback file-menu-move(int);callback file-menu-cancel();public function focus-file-menu(){file-menu.focus-default();}
+    in property<bool> files-local-hover;
+    out property<length> files-panel-y:file-panel.absolute-position.y;out property<length> files-panel-height:file-panel.height;
+    in property<bool> files-drag-active;in property<bool> files-drag-held;in property<string> files-drag-target;in property<string> files-drag-feedback;
+    callback files-drag-begin(string,string,float,float)->bool;callback files-drag-motion(float,float)->bool;callback files-drag-end(float,float)->bool;callback files-drag-cancel();callback files-drag-zone(string,string,float,float,float,float);
+    out property<float> files-view-x:file-panel.view-x;out property<float> files-view-y:file-panel.view-y;out property<float> files-view-width:file-panel.view-width;out property<float> files-view-height:file-panel.view-height;
+    out property<float> files-view-right:file-panel.view-right;
+    out property<float> files-crumb-view-x:file-panel.crumb-view-x;out property<float> files-crumb-view-y:file-panel.crumb-view-y;out property<float> files-crumb-view-width:file-panel.crumb-view-width;out property<float> files-crumb-view-height:file-panel.crumb-view-height;out property<float> files-crumb-offset:file-panel.crumb-offset;
+    out property<int> files-rendered-rows:file-panel.rendered-rows;
+    out property<float> files-job-fill-start:file-panel.job-fill-start;
+    out property<float> files-notice-offset:file-panel.notice-offset;
+    out property<float> files-notice-range:file-panel.notice-range;
+    out property<float> files-notice-y:file-panel.notice-y;
+    out property<float> files-cancel-y:file-panel.cancel-y;
+    out property<float> files-job-fill-ratio:file-panel.job-fill-ratio;
+    out property<float> files-rows-origin-y:file-panel.rows-origin-y;
+    in property<int> files-selected-count;in property<string> files-token;callback files-select(string,string,bool,bool);callback files-clear();callback files-context(string,string,float,float);
+    in property<bool> files-available;in property<bool> files-open;in property<bool> files-busy;in property<bool> files-enabled;
+    in-out property<length> files-scroll-y;in-out property<length> files-scroll-x;
+    out property<length> files-panel-width:file-panel.width;out property<length> files-panel-x:file-panel.absolute-position.x;
+    in property<bool> files-requested;
+    in-out property<int> files-width:460;in property<[FileRow]> files-rows;in property<int> files-active:-1;
+    in-out property<int> files-name-width:140;
+    in-out property<int> files-size-width:72;
+    in-out property<int> files-modified-width:132;
+    in property<[FileBreadcrumb]> files-breadcrumbs;callback files-breadcrumb(string,string);
+    out property<float> files-breadcrumb-x:file-panel.breadcrumb-x;out property<float> files-breadcrumb-y:file-panel.breadcrumb-y;public function observe-files-breadcrumbs(){file-panel.observe-breadcrumbs();}public function focus-files-breadcrumb(){file-panel.focus-breadcrumb();}
+    in-out property<string> files-path;in property<string> files-directory;in property<string> files-error;
+    callback files-toggle();callback files-home();callback files-parent();callback files-refresh();callback files-navigate(string);callback files-row-action(string,string,bool);callback files-move(int);callback files-blur();
+    out property<bool> files-controls-focused:root.files-available && ((root.files-open && (file-panel.controls-focused||file-resize.has-focus)) || (!root.files-open && file-expand.has-focus));
+    out property<bool> files-path-focused:root.files-open && root.files-available && file-panel.path-focused;
+    out property<bool> files-list-focused:root.files-open && root.files-available && file-panel.list-focused;
+    public function focus-files-path(){file-panel.focus-path();}public function focus-files-list(){file-panel.focus-list();}public function reveal-files-active(){file-panel.reveal-active();}
     in property <[TerminalPane]> panes;
     in-out property <int> active-tab: -1;
     out property<length> new-tab-right:new-terminal.absolute-position.x+new-terminal.width;
@@ -121,6 +269,8 @@ export component NativeWindow inherits Window {
     public function focus-new-terminal(){root.tab-focus-request="";root.tab-focus-key="";new-terminal.focus();}
     in-out property<bool> work-menu-open;in property<[WorkMenuItem]> work-menu-items;in-out property<int> work-menu-active;in property<float> work-menu-x;in property<float> work-menu-y;
     callback work-menu-action(int,string);callback work-menu-cancel();callback work-menu-move(int);public function focus-work-menu(){work-menu.focus-default();}
+    property<length> file-pane-width:root.files-open&&root.files-available ? min(root.files-width*1px,max(300px,root.width - (root.left-collapsed ? 0px : (root.left-width+6)*1px) - 320px)) : 0px;
+    property<length> terminal-area-width:max(0px,root.width - (root.left-collapsed ? 0px : (root.left-width+6)*1px) - root.file-pane-width - (root.files-open&&root.files-available ? 6px : 0px));
     out property<length> terminal-origin-x:terminal-stage.absolute-position.x+8px;out property<length> terminal-origin-y:terminal-stage.absolute-position.y+8px;
     callback pointer(int,float,float,PointerEvent);
     callback motion(int,float,float);
@@ -151,6 +301,7 @@ export component NativeWindow inherits Window {
             TouchArea{property<float> start-x;property<int> start-width;mouse-cursor:ew-resize;pointer-event(e)=>{if e.kind==PointerEventKind.down&&e.button==PointerEventButton.left{sidebar-resize.focus();self.start-x=(self.absolute-position.x+self.mouse-x)/1px;self.start-width=root.left-width;}}moved=>{if self.pressed{root.resize-sidebar(round(self.start-width+(self.absolute-position.x+self.mouse-x)/1px - self.start-x));}}}
         }
         VerticalBox {
+            min-width:0px;horizontal-stretch:1;
             spacing: 0px; padding: 0px;
             HorizontalBox {
                 height: 40px;
@@ -163,6 +314,8 @@ export component NativeWindow inherits Window {
                 new-terminal:=IconButton{width:32px;symbol:Icons.plus;accessible-label:root.settings-english ? "New terminal" : "新建终端";clicked=>{root.session-new();}}
                 Rectangle { horizontal-stretch: 1; }
             }
+            HorizontalBox {padding:0px;spacing:0px;
+            VerticalBox {padding:0px;spacing:0px;width:root.terminal-area-width;
             terminal-stage:=Rectangle {
                 horizontal-stretch: 1; vertical-stretch: 1;
                 VerticalBox{visible:root.restored-tab-id!="";alignment:center;padding:24px;Text{text:root.settings-english ? "Tab restored. Connect when ready." : "标签已恢复，点击连接后启动。";horizontal-alignment:center;color:root.content-text-color;wrap:word-wrap;}
@@ -183,14 +336,54 @@ export component NativeWindow inherits Window {
                     scroll-to(value) => { root.scroll-to(i,value); }
                     focus-changed(focused) => { root.focus-pane(i,focused); }
                 }
+                file-expand:=IconButton{visible:root.files-available&&!root.files-open;x:parent.width - 48px;y:8px;width:32px;height:32px;symbol:Icons.chevron-left;accessible-label:root.settings-english ? "Show file manager" : "展开文件管理";clicked=>{root.files-toggle();}}
             }
-            HorizontalBox {height:32px;padding:0px;padding-right:8px;spacing:6px;Button{text:root.settings-english ? "History" : "历史";enabled:root.history-enabled;clicked=>{root.history-toggle();}}shell-integration-button:=Button{visible:root.shell-integration-enabled;enabled:root.shell-integration-enabled;text:root.settings-english ? "Shell integration" : "启用 Shell 集成";clicked=>{root.shell-integration-open();}}Text {text: root.status-message; color: root.content-text-color; overflow: elide;horizontal-stretch:1;}Text{visible:root.terminal-directory!="";width:root.terminal-directory=="" ? 0px : min(root.width * 0.3,max(0px,root.width - (root.left-collapsed ? 0px : (root.left-width+6)*1px) - (root.shell-integration-enabled ? 360px : 160px)));text:(root.settings-english ? "Directory: " : "目录：")+root.terminal-directory;horizontal-alignment:right;color:root.content-text-color;overflow:elide;} }
+            HorizontalBox {height:32px;padding:0px;padding-right:8px;spacing:6px;Button{text:root.settings-english ? "History" : "历史";enabled:root.history-enabled;clicked=>{root.history-toggle();}}shell-integration-button:=Button{visible:root.shell-integration-enabled;enabled:root.shell-integration-enabled;text:root.settings-english ? "Shell integration" : "启用 Shell 集成";clicked=>{root.shell-integration-open();}}Text {text: root.status-message; color: root.content-text-color; overflow: elide;horizontal-stretch:1;}Text{visible:root.terminal-directory!="";width:root.terminal-directory=="" ? 0px : min(root.terminal-area-width * 0.3,max(0px,root.terminal-area-width - (root.shell-integration-enabled ? 360px : 160px)));text:(root.settings-english ? "Directory: " : "目录：")+root.terminal-directory;horizontal-alignment:right;color:root.content-text-color;overflow:elide;} }
+        }
+        Rectangle{visible:root.files-open&&root.files-available;width:root.files-open&&root.files-available ? 6px : 0px;background:file-resize.has-focus ? root.accent-color.with-alpha(0.35) : transparent;
+         file-resize:=FocusScope{width:parent.width;height:parent.height;key-pressed(e)=>{if e.text==Key.LeftArrow{root.files-width=clamp(root.files-width+10,360,800);return accept;}if e.text==Key.RightArrow{root.files-width=clamp(root.files-width - 10,360,800);return accept;}return reject;}}
+         TouchArea{property<float> start-x;property<int> start-width;mouse-cursor:ew-resize;pointer-event(e)=>{if e.kind==PointerEventKind.down&&e.button==PointerEventButton.left{file-resize.focus();root.files-blur();self.start-x=(self.absolute-position.x+self.mouse-x)/1px;self.start-width=root.files-width;}}moved=>{if self.pressed{root.files-width=clamp(round(self.start-width+self.start-x - (self.absolute-position.x+self.mouse-x)/1px),360,800);}}}
+        }
+        Rectangle{visible:root.files-open&&root.files-available;width:root.file-pane-width;background:root.side-color;
+         VerticalBox{padding:0px;spacing:8px;
+        file-panel:=FilePanel{
+            inline-edit:root.file-inline;
+          name-width <=> root.files-name-width;
+          size-width <=> root.files-size-width;
+          modified-width <=> root.files-modified-width;
+          compact: root.height < 700px && root.files-job-error != "";
+          local-hover:root.files-local-hover;
+          name-click(p,t,s)=>{root.files-name-click(p,t,s);}
+          reset-name-click=>{root.files-reset-name-click();}
+          drag-active:root.files-drag-active;drag-held:root.files-drag-held;drag-target:root.files-drag-target;drag-feedback:root.files-drag-feedback;drag-begin(p,t,x,y)=>{return root.files-drag-begin(p,t,x,y);}drag-motion(x,y)=>{return root.files-drag-motion(x,y);}drag-end(x,y)=>{return root.files-drag-end(x,y);}drag-cancel=>{root.files-drag-cancel();}drag-zone(p,t,x,y,w,h)=>{root.files-drag-zone(p,t,x,y,w,h);}
+         breadcrumbs:root.files-breadcrumbs;breadcrumb(p,t)=>{root.files-breadcrumb(p,t);}
+         offset-y<=>root.files-scroll-y;offset-x<=>root.files-scroll-x;english:root.settings-english;selected-count:root.files-selected-count;token:root.files-token;rows:root.files-rows;active:root.files-active;busy:root.files-busy;actions-enabled:root.files-enabled;
+         surface:root.side-color;text-color:root.content-text-color;accent:root.accent-color;path<=>root.files-path;directory:root.files-directory;error:root.files-error;
+         upload-enabled:root.files-upload-enabled;upload=>{root.files-upload();}
+         job-visible:root.files-job-visible;job-waiting:root.files-job-waiting;job-enabled:root.files-job-enabled;job-name:root.files-job-name;job-state:root.files-job-state;job-error:root.files-job-error;job-totals:root.files-job-totals;job-counts:root.files-job-counts;job-progress:root.files-job-progress;job-readout:root.files-job-readout;job-id:root.files-job-id;job-conflict:root.files-job-conflict;job-action(id,c,a)=>{root.files-job-action(id,c,a);}
+         collapse=>{root.files-toggle();}home=>{root.files-home();}parent=>{root.files-parent();}refresh=>{root.files-refresh();}navigate(p)=>{root.files-navigate(p);}row-action(p,t,a)=>{root.files-row-action(p,t,a);}select(p,t,c,s)=>{root.files-select(p,t,c,s);}clear-selection=>{root.files-clear();}context(p,t,x,y)=>{root.files-context(p,t,x,y);}move(d)=>{root.files-move(d);}blur-terminal=>{root.files-blur();}
+        }
+        device-panel:=DevicePanel{english:root.settings-english;available:root.device-available;loading:root.device-loading;surface:root.side-color;text-color:root.content-text-color;accent:root.accent-color;cpu:root.device-cpu;cores:root.device-cores;memory:root.device-memory;memory-capacity:root.device-memory-capacity;disk:root.device-disk;disk-capacity:root.device-disk-capacity;disk-ratio:root.device-disk-ratio;upload:root.device-upload;download:root.device-download;os:root.device-os;cpu-plot:root.device-cpu-plot;memory-plot:root.device-memory-plot;}
+         }
+        }
+        }
         }
     }
     }
-    settings := SettingsPanel {visible:root.settings-open;
+    settings := SettingsPanel {
+agent-busy:root.agent-busy;agent-message:root.agent-message;agent-error:root.agent-error;agent-guide(h)=>{root.agent-guide(h);}agent-setup(h)=>{root.agent-setup(h);}
+
+transport-confirmed:root.transport-confirmed;transport-busy:root.transport-busy;transport-stdio:root.transport-stdio;transport-http:root.transport-http;transport-port:root.transport-port;transport-status:root.transport-status;transport-error:root.transport-error;transport-action(i,v)=>{root.transport-action(i,v);}transport-edit(t)=>{root.transport-edit(t);}transport-commit(t)=>{root.transport-commit(t);}config-open-request(h)=>{root.config-open-request(h);}
+visible:root.settings-open;page<=>root.settings-page;
+        about-auto:root.about-auto;about-source:root.about-source;about-opening:root.about-opening;about-copied:root.about-copied;about-version:root.about-version;about-project:root.about-project;about-email:root.about-email;about-error:root.mode-error!=""?root.mode-error:root.about-error;about-project-open=>{root.about-project-open();}about-email-copy=>{root.about-email-copy();}about-history=>{root.about-history();}about-auto-change(v)=>{root.about-auto-change(v);}about-source-change(i)=>{root.about-source-change(i);}
+credentials-open=>{root.credentials-show();}
+        log-inputs-enabled:root.general-log-inputs;log-opening:root.log-directory-opening;log-directory-error:root.log-directory-error;log-inputs(v)=>{root.general-log-inputs-change(v);}log-directory=>{root.log-directory-open();}
+        policy-open-group(g)=>{root.policy-open-group(g);}
+        mcp-rows:root.mcp-rows;mcp-busy:root.mcp-busy;mcp-saving:root.mcp-saving;mcp-loaded:root.mcp-loaded;mcp-stale:root.mcp-stale;mcp-dirty:root.mcp-dirty;mcp-saved:root.mcp-saved;mcp-error:root.mcp-error;mcp-tools:root.mcp-tools;mcp-edit(g,f,v)=>{root.mcp-edit(g,f,v);}mcp-save=>{root.mcp-save();}mcp-reload(d)=>{root.mcp-reload(d);}
+        startup-enabled:root.startup-enabled;startup-confirmed:root.startup-confirmed;startup-writable:root.startup-writable;startup-busy:root.startup-busy;startup-saving:root.startup-saving;startup-error:root.startup-error;startup-change(v)=>{root.startup-change(v);}startup-retry=>{root.startup-retry();}
+        general-busy:root.general-busy;language-index:root.general-language-index;highlight-enabled:root.general-highlight-enabled;clipboard-enabled:root.general-clipboard-enabled;proxy-enabled:root.general-proxy-enabled;proxy-address<=>root.general-proxy-address;general-error:root.general-error;language(i)=>{root.general-language(i);}highlight(on)=>{root.general-highlight(on);}clipboard(on)=>{root.general-clipboard(on);}proxy-toggle(on)=>{root.general-proxy-toggle(on);}proxy-commit=>{root.general-proxy-commit();}
         manage-busy:root.manage-busy;manage-loaded:root.manage-loaded;manage-dedupe<=>root.manage-dedupe;manage-count:root.manage-count;manage-duplicates:root.manage-duplicates;manage-result:root.manage-result;manage-error:root.manage-error;manage-action(a)=>{root.manage-action(a);}light-enabled:root.light-enabled;light-enter=>{root.light-enter();}
-        english:root.settings-english;saving:root.shortcuts-saving;input-supported:root.input-supported;recording:root.recording-action;
+        english:root.settings-english;saving:root.shortcuts-saving||root.policy-open||root.config-open||root.agent-open||root.agent-writing;input-supported:root.input-supported;recording:root.recording-action;
         surface:root.surface-color;side:root.side-color;text-color:root.content-text-color;
         error-color:root.appearance-kind == 2 ? #ff8d99 : root.appearance-kind == 7 ? #ffffff : #c4434c;
         themes:root.settings-themes;fonts:root.settings-fonts;colors:root.settings-colors;
@@ -201,7 +394,10 @@ export component NativeWindow inherits Window {
         record(index)=>{root.shortcut-record(index);}clear(index)=>{root.shortcut-clear(index);}reset(index)=>{root.shortcut-reset(index);}reset-font-shortcuts=>{root.shortcuts-reset();}cancel-recording=>{root.recording-cancel();}record-wheel(delta,m)=>{root.recording-wheel(delta,m);}
     }
     Rectangle{visible:root.history-open;background:transparent;TouchArea{clicked=>{root.history-cancel();}}
-        history-panel:=HistoryPanel{x:root.terminal-origin-x;y:max(4px,parent.height - self.height - 32px);width:min(640px,max(0px,parent.width - self.x - 8px));height:min(380px,max(0px,parent.height - 100px));
+        history-panel:=HistoryPanel{x:root.terminal-origin-x;y:max(4px,parent.height - self.height - 32px);
+            saved-width <=> root.history-width; saved-height <=> root.history-height;
+            width-limit:clamp(parent.width - self.x - 8px,220px,4096px);
+            height-limit:clamp(parent.height - 100px,180px,4096px);
             rows:root.history-rows;active:root.history-active;english:root.settings-english;busy:root.history-busy;loading:root.history-loading;more:root.history-more;query<=>root.history-query;error:root.history-error;
             surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
             query-change(q)=>{root.history-query-change(q);}choose(id,token)=>{root.history-choose(id,token);}older=>{root.history-older();}cancel=>{root.history-cancel();}move(d)=>{root.history-move(d);}
@@ -215,10 +411,86 @@ export component NativeWindow inherits Window {
             action(value)=>{root.context-action(value);}
         }
     }
+    Rectangle{visible:root.file-menu-open;background:transparent;TouchArea{clicked=>{root.file-menu-cancel();}}
+     file-menu:=WorkspaceMenu{x:clamp(root.file-menu-x*1px,4px,parent.width - self.width - 4px);y:clamp(root.file-menu-y*1px,4px,parent.height - self.height - 4px);width:240px;height:root.file-menu-items.length*32px+12px;items:root.file-menu-items;active:root.file-menu-active;
+      surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;action(a,t)=>{root.file-menu-action(a,t);}move(d)=>{root.file-menu-move(d);}cancel=>{root.file-menu-cancel();}}
+    }
     Rectangle{visible:root.work-menu-open;background:transparent;TouchArea{clicked=>{root.work-menu-cancel();}}
         work-menu:=WorkspaceMenu{x:clamp(root.work-menu-x*1px,4px,parent.width - self.width - 4px);y:clamp(root.work-menu-y*1px,4px,parent.height - self.height - 4px);width:228px;height:root.work-menu-items.length*32px+12px;items:root.work-menu-items;active:root.work-menu-active;
             surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accent:root.accent-color;action(a,token)=>{root.work-menu-action(a,token);}move(direction)=>{root.work-menu-move(direction);}cancel=>{root.work-menu-cancel();}
         }
+    }
+    // One editor above the virtual list, never attached to a recycled row.
+    Rectangle {
+        visible: root.file-edit-open && root.file-inline;
+        TouchArea {
+            scroll-event(e) => { return accept; }
+            clicked => { if !root.file-edit-busy { root.file-edit-submit(); } }
+        }
+        inline-box := Rectangle {
+            x: file-panel.view-x * 1px + 22px;
+            y: (file-panel.rows-origin-y + root.files-active * 28) * 1px + root.files-scroll-y;
+            width: min(root.files-name-width * 1px - 22px, file-panel.view-width * 1px - 24px);
+            height: 28px;
+            background: root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;
+            border-width: 1px; border-radius: 4px;
+            border-color: root.file-edit-invalid || root.file-edit-error!="" ? #d85858 : root.accent-color;
+            inline-input := TextInput {
+                x: 4px; width: parent.width - 8px; height: parent.height;
+                vertical-alignment: center;
+                single-line: true;
+                color: root.content-text-color;
+                text <=> root.file-edit-text;
+                read-only: root.file-edit-busy;
+                accessible-label: root.settings-english ? "Rename" : "重命名";
+                edited => {root.file-edit-change(self.text);}
+                accepted => {if !root.file-edit-busy {root.file-edit-submit();}}
+                changed has-focus => {
+                    if !self.has-focus && root.file-inline && root.file-edit-open && !root.file-edit-busy {
+                        root.file-edit-submit();
+                    }
+                }
+            }
+        }
+        if root.file-edit-invalid || root.file-edit-error != "": Rectangle {
+            x: inline-box.x;
+            y: inline-box.y + inline-box.height + 2px;
+            width: file-panel.view-width * 1px - 24px;
+            height: min(96px, feedback.preferred-height + 12px);
+            background: root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;
+            border-color: #d85858; border-width: 1px; border-radius: 4px;
+            feedback := Text {
+                x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;
+                wrap:word-wrap;overflow:elide;color:root.content-text-color;
+                text:root.file-edit-error != "" ? root.file-edit-error : (root.settings-english ? "Enter a valid name without / or control characters." : "请输入有效名称，不能包含 / 或控制字符。");
+            }
+        }
+    }
+    Rectangle{visible:root.file-edit-open && !root.file-inline;background:#00000055;TouchArea{}
+     file-editor:=FileEditDialog{visible:!root.file-edit-delete;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(560px,parent.width - 32px);height:min(self.preferred-height,parent.height - 32px);
+      english:root.settings-english;moving:root.file-edit-move;rename:root.file-edit-rename;busy:root.file-edit-busy;can-save:root.file-edit-can-save;invalid:root.file-edit-invalid;path:root.file-edit-path;error:root.file-edit-error;value<=>root.file-edit-text;
+      surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;error-color:root.appearance-kind==2?#ff8d99:root.appearance-kind==7?#ffffff:#c4434c;accent:root.accent-color;
+      cancel=>{root.file-edit-cancel();}submit=>{root.file-edit-submit();}edit(t)=>{root.file-edit-change(t);}focused(i)=>{root.file-edit-focus=i;root.file-edit-focused(i);}
+     }
+     delete-editor:=DeleteConfirm{visible:root.file-edit-delete;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(760px,parent.width - 32px);height:min(640px,parent.height - 32px);
+      english:root.settings-english;busy:root.file-edit-busy;can-save:root.file-edit-can-save;stopping:root.file-edit-stopping;attempted:root.file-edit-attempted;remaining:root.file-edit-remaining;summary:root.file-edit-summary;rows:root.file-edit-rows;path:root.file-edit-path;error:root.file-edit-error;
+      surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;error-color:root.appearance-kind==2?#ff8d99:root.appearance-kind==7?#ffffff:#c4434c;accent:root.accent-color;
+      cancel=>{root.file-edit-cancel();}submit=>{root.file-edit-submit();}focused(i)=>{root.file-edit-focus=i;root.file-edit-focused(i);}
+     }
+    }
+    Rectangle{visible:root.permission-open;background:#00000055;TouchArea{}
+     permission-editor:=PermissionEditor{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(680px,parent.width - 32px);height:min(720px,parent.height - 32px);
+      english:root.settings-english;surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
+      busy:root.permission-busy;loading:root.permission-loading;can-apply:root.permission-can-apply;has-directories:root.permission-has-directories;show-files:root.permission-show-files;recursive:root.permission-recursive;file-invalid:root.permission-file-invalid;directory-invalid:root.permission-directory-invalid;error:root.permission-error;summary:root.permission-summary;entries:root.permission-entries;file-bits:root.permission-file-bits;directory-bits:root.permission-directory-bits;file-common:root.permission-file-common;directory-common:root.permission-directory-common;file-octal<=>root.permission-file-octal;directory-octal<=>root.permission-directory-octal;
+      cancel=>{root.permission-cancel();}submit=>{root.permission-submit();}retry=>{root.permission-retry();}recurse(on)=>{root.permission-recurse(on);}bit(f,b,on)=>{root.permission-bit(f,b,on);}octal(f,t)=>{root.permission-octal(f,t);}reset(f)=>{root.permission-reset(f);}
+     }
+    }
+    Rectangle{visible:root.upload-open;background:#00000055;TouchArea{}
+     upload-picker:=UploadPicker{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(900px,parent.width - 32px);height:min(740px,parent.height - 32px);
+      opened:root.upload-open;
+      english:root.settings-english;surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;accent:root.accent-color;busy:root.upload-busy;loading:root.upload-loading;rows:root.upload-rows;basket:root.upload-basket;locations:root.upload-locations;remote:root.upload-remote;directory:root.upload-directory;error:root.upload-error;truncated:root.upload-truncated;path<=>root.upload-path;active:root.upload-active;offset-y<=>root.upload-scroll-y;
+      cancel=>{root.upload-cancel();}submit=>{root.upload-submit();}navigate(p)=>{root.upload-navigate(p);}up=>{root.upload-parent();}refresh=>{root.upload-refresh();}select(p,t,c,s)=>{root.upload-select(p,t,c,s);}enter(p,t)=>{root.upload-enter(p,t,true);}remove(p)=>{root.upload-remove(p);}clear=>{root.upload-clear();}
+     }
     }
     Rectangle{visible:root.editor-open;background:#00000055;
         TouchArea{}
@@ -255,5 +527,26 @@ export component NativeWindow inherits Window {
     Rectangle{visible:root.shell-confirm-open;background:#00000055;TouchArea{}
         shell-confirmation:=HistoryConfirmation{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(580px,parent.width - 32px);height:300px;english:root.settings-english;title:root.settings-english ? "Enable Shell integration" : "启用 Shell 集成";message:root.shell-confirm-message;surface:root.appearance-kind==6 ? #f0effc : root.appearance-kind==7 ? #316c90 : root.surface-color;text-color:root.content-text-color;accept(value)=>{root.shell-integration-confirm(value);}}
     }
+
+    Rectangle{visible:root.credentials-open;background:#00000055;TouchArea{clicked=>{root.credentials-close();}}
+      credential-dialog:=CredentialDialog{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(720px,parent.width - 32px);height:min(740px,parent.height - 32px);
+        english:root.settings-english;busy:root.credentials-busy;loaded:root.credentials-loaded;available:root.credentials-available;required:root.credentials-required;batch-enabled:root.credentials-batch;
+        rows:root.credentials-rows;error:root.credentials-error;message:root.credentials-message;focused<=>root.credentials-focused;
+        surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;accent:root.accent-color;
+        close=>{root.credentials-close();}refresh=>{root.credentials-refresh();}repair=>{root.credentials-repair();}batch=>{root.credentials-batch-migrate();}migrate(id,token)=>{root.credentials-migrate(id,token);}
+      }
+    }
+
+    Rectangle{visible:root.about-history-open;background:#00000055;TouchArea{clicked=>{root.about-history-close();}}
+      release-history:=ReleaseHistoryDialog{x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(840px,parent.width - 32px);height:min(760px,parent.height - 32px);english:root.settings-english;rows:root.about-rows;focused<=>root.about-history-focused;surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;accent:root.accent-color;close=>{root.about-history-close();}}
+    }
+
+    Rectangle{visible:root.policy-open;background:#00000055;TouchArea{clicked=>{root.policy-close();}}
+      policy:=PolicyEditor{inspect-rule:root.policy-inspect-rule;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(880px,parent.width - 32px);height:min(800px,parent.height - 32px);english:root.settings-english;busy:root.policy-busy;effective:root.policy-effective;policy-enabled:root.policy-enabled;stale:root.policy-stale;mode-index:root.policy-mode;group:root.policy-group;error:root.policy-error;message:root.policy-message;rows:root.policy-rules;surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;error-color:root.appearance-kind==2?#ff8d99:root.appearance-kind==7?#ffffff:#c4434c;accent:root.accent-color;close=>{root.policy-close();}enabled(v)=>{root.policy-enable(v);}mode(i)=>{root.policy-mode-change(i);}add=>{root.policy-add();}kind(i,k)=>{root.policy-kind(i,k);}pattern(i,t)=>{root.policy-pattern(i,t);}remove(i)=>{root.policy-remove(i);}confirm=>{root.policy-confirm();}file(save)=>{root.policy-file(save);}focused(a)=>{root.policy-focus=a;root.policy-focused(a);}}
+    }
+
+ Rectangle{visible:root.config-open;background:#00000055;TouchArea{clicked=>{root.config-close();}}config:=McpConfigDialog{x:max(16px,(parent.width - self.width)/2);y:max(16px,(parent.height - self.height)/2);width:min(900px,parent.width - 32px);height:min(800px,parent.height - 32px);english:root.settings-english;http:root.config-http;busy:root.config-busy;client:root.config-client;preview:root.config-text;error:root.config-error;surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;error-color:root.appearance-kind==2?#ff8d99:root.appearance-kind==7?#ffffff:#c4434c;accent:root.accent-color;close=>{root.config-close();}select(i)=>{root.config-select(i);}copy=>{root.config-copy();}retry=>{root.config-retry();}focused(i)=>{root.config-focused(i);}}}
+
+ Rectangle{visible:root.agent-open;background:#00000055;TouchArea{clicked=>{root.agent-close();}}agent:=AgentSetupDialog{x:max(16px,(parent.width - self.width)/2);y:max(16px,(parent.height - self.height)/2);width:min(900px,parent.width - 32px);height:min(850px,parent.height - 32px);english:root.settings-english;http:root.agent-http;busy:root.agent-busy;writing:root.agent-writing;can-configure:root.agent-can-configure;runtime-ready:root.agent-runtime-ready;address:root.agent-address;error:root.agent-error;message:root.agent-message;rows:root.agent-rows;surface:root.appearance-kind==6?#f0effc:root.appearance-kind==7?#316c90:root.surface-color;text-color:root.content-text-color;error-color:root.appearance-kind==2?#ff8d99:root.appearance-kind==7?#ffffff:#c4434c;accent:root.accent-color;close=>{root.agent-close();}refresh-request=>{root.agent-refresh();}configure=>{root.agent-configure();}copy=>{root.agent-guide(root.agent-http);}select(i,on)=>{root.agent-select(i,on);}focused(i)=>{root.agent-focus=i;root.agent-focused(i);}}}
 
 }

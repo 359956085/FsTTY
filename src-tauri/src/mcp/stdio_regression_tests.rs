@@ -378,3 +378,85 @@ fn stdio_first_and_repeated_policy_migration_leave_json_untouched() {
         .mcp_group_permissions
         .is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_gui_permission_save_revokes_an_existing_stdio_ssh_lease_before_next_command() {
+    use fstty_core::mcp_permissions::Store;
+    let dir = Directory::enabled();
+    let id = Uuid::new_v4().to_string();
+    tests::write_test_session(&dir.0, &id);
+    let (port, count) = ssh_server(&dir.0).await;
+    let file = dir.0.join("sessions.v1.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    json["sessions"][0]["port"] = serde_json::json!(port);
+    fs::write(&file, json.to_string()).unwrap();
+    let mut peer = Peer::start(&dir.0, false);
+    peer.initialize();
+    let command = serde_json::json!({"sessionId":id,"command":"pwd"});
+    result(peer.tool("execute_command", command.clone()));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let host = crate::native::NativeHost::from_services(crate::services::RuntimeServices::new(
+        dir.0.clone(),
+    ));
+    let before = dir.settings_files();
+    let snapshot = Store::read(&host).await.unwrap();
+    let mut next = snapshot.permissions.clone();
+    next.iter_mut()
+        .find(|p| p.group_name == "生产")
+        .unwrap()
+        .enabled = false;
+    Store::save(&host, snapshot, next).await.unwrap();
+    assert_denied(peer.tool("execute_command", command));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        result(peer.tool("list_sessions", serde_json::json!({}))),
+        serde_json::json!([])
+    );
+    assert_eq!(before, dir.settings_files());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_gui_policy_commit_blocks_next_command_before_cached_ssh_lease_use() {
+    use fstty_core::{
+        mcp_permissions::Store,
+        models::{McpCommandMatchType, McpCommandRule},
+    };
+    let dir = Directory::enabled();
+    let id = Uuid::new_v4().to_string();
+    tests::write_test_session(&dir.0, &id);
+    let (port, count) = ssh_server(&dir.0).await;
+    let file = dir.0.join("sessions.v1.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    json["sessions"][0]["port"] = serde_json::json!(port);
+    fs::write(&file, json.to_string()).unwrap();
+    let mut peer = Peer::start(&dir.0, false);
+    peer.initialize();
+    result(peer.tool(
+        "execute_command",
+        serde_json::json!({"sessionId":id,"command":"pwd"}),
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let host = crate::native::NativeHost::from_services(crate::services::RuntimeServices::new(
+        dir.0.clone(),
+    ));
+    let snapshot = Store::read(&host).await.unwrap();
+    let mut next = snapshot.permissions.clone();
+    let p = next.iter_mut().find(|p| p.group_name == "生产").unwrap();
+    p.command_policy.enabled = true;
+    p.command_policy.allow_rules = vec![McpCommandRule {
+        match_type: McpCommandMatchType::Exact,
+        pattern: "pwd".into(),
+    }];
+    Store::save(&host, snapshot, next).await.unwrap();
+    result(peer.tool("get_command_policy", serde_json::json!({"sessionId":id})));
+    assert_denied(peer.tool(
+        "execute_command",
+        serde_json::json!({"sessionId":id,"command":"whoami"}),
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    result(peer.tool(
+        "execute_command",
+        serde_json::json!({"sessionId":id,"command":"pwd"}),
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+}

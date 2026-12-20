@@ -35,6 +35,8 @@ enum Command {
     Switch(i32),
     Focus,
     Capture,
+    ResizeHistory,
+    CheckHistorySize,
     Theme(i32),
     Narrow,
     Reattach,
@@ -84,6 +86,14 @@ impl Probe {
             }
             Command::Theme(i) => ui.invoke_theme_change(i),
             Command::Narrow => ui.window().set_size(slint::PhysicalSize::new(840, 640)),
+            Command::ResizeHistory => {
+                assert!(ui.get_history_active_visible());
+                check_grips(ui, history);
+            }
+            Command::CheckHistorySize => {
+                assert!(ui.get_history_active_visible());
+                assert!(crate::workspace_probe::capture(ui, "history-resized"));
+            }
             Command::Capture => {
                 if let Some(dir) = std::env::var_os("FSTTY_NATIVE_CAPTURE_DIR") {
                     capture(ui, std::path::Path::new(&dir));
@@ -288,6 +298,64 @@ impl Driver {
         .map_err(io::Error::other)?
     }
 }
+fn check_grips(ui: &NativeWindow, history: &history::Ui) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let selected = ui.get_history_active();
+    let first = ui.get_history_rows().row_data(0).unwrap().id;
+    let width = ui.get_history_visible_width().round() as i32;
+    let height = ui.get_history_visible_height().round() as i32;
+    let drag = |right: bool, top: bool, dx: f32, dy: f32| {
+        let x =
+            ui.get_history_x() + ui.get_history_visible_width() * if right { 1. } else { 0.5 } - 4.;
+        let y = ui.get_history_y()
+            + if top {
+                4.
+            } else {
+                ui.get_history_visible_height() / 2.
+            };
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        let original = (ui.get_history_width(), ui.get_history_height());
+        let position = slint::LogicalPosition::new(x + dx, y + dy);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        assert_eq!((ui.get_history_width(), ui.get_history_height()), original);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert!(ui.get_history_open() && ui.get_history_grip_focused());
+    };
+    let key = |code: &str, k: Key| {
+        assert!(!history.key(ui, code, Default::default(), false, false, true));
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+    };
+    drag(false, true, 20., 40.);
+    assert_eq!(ui.get_history_height(), height - 40);
+    assert_eq!(ui.get_history_width(), 640);
+    key("ArrowUp", Key::UpArrow);
+    assert_eq!(ui.get_history_height(), height - 24);
+    drag(true, false, -40., 30.);
+    assert_eq!(ui.get_history_width(), width - 40);
+    key("ArrowRight", Key::RightArrow);
+    assert_eq!(ui.get_history_width(), width - 24);
+    drag(true, true, -19., 13.);
+    assert_eq!(
+        (ui.get_history_width(), ui.get_history_height()),
+        (width - 43, height - 37)
+    );
+    key("Enter", Key::Return);
+    assert!(ui.get_history_open() && !ui.get_history_busy());
+    assert_eq!(ui.get_history_active(), selected);
+    assert_eq!(ui.get_history_rows().row_data(0).unwrap().id, first);
+    ui.invoke_focus_history_list();
+}
+
 struct Finish(Arc<AtomicBool>);
 impl Drop for Finish {
     fn drop(&mut self) {
@@ -446,6 +514,8 @@ async fn scenario(
     let page = driver.ready(100).await?;
     assert!(page.more);
     assert_eq!(page.english, english);
+    driver.send(Command::ResizeHistory).await?;
+    driver.send(Command::CheckHistorySize).await?;
     let active = page.rows[page.active as usize].0.clone();
     driver.send(Command::Older).await?;
     let all = driver.complete().await?;

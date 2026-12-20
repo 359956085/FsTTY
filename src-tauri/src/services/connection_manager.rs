@@ -51,6 +51,7 @@ mod authentication;
 #[cfg(all(test, windows))]
 mod batch_tests;
 mod device_metrics;
+mod download_guard;
 #[cfg(test)]
 mod native_tests;
 mod remote_files;
@@ -66,6 +67,7 @@ use authentication::{
     authentication_rejected, is_authentication_interruption, map_authentication_exchange_error,
 };
 use authentication::{key_algorithm, key_fingerprint, HostObservation, SshClient};
+pub(crate) use download_guard::DownloadGuard;
 #[cfg(test)]
 use remote_files::join_directory_reads;
 #[cfg(test)]
@@ -73,10 +75,8 @@ use remote_files::{map_sftp_read_error, RemoteReadKind};
 #[cfg(test)]
 use russh_sftp::{client::error::Error as SftpError, protocol::StatusCode};
 use terminal_io::{run_terminal, validate_terminal_size, wait_for_channel_success};
-#[cfg(test)]
-use transfer::finalize_local_file;
 use transfer::ActiveTransfer;
-pub(crate) use transfer::TransferReporter;
+pub(crate) use transfer::{TransferOutcome, TransferReporter, UploadOutcome};
 
 #[cfg(any(not(windows), test))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1022,7 +1022,7 @@ impl ConnectionManager {
         &self.inner.jobs
     }
 
-    pub(super) async fn accepts_jobs(&self, id: &str) -> bool {
+    pub(crate) async fn accepts_jobs(&self, id: &str) -> bool {
         let registry = self.inner.registry.read().await;
         registry.connections.contains_key(id) && !registry.closing.contains(id)
     }
@@ -1505,7 +1505,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restores_local_target_when_commit_fails() {
+    async fn preserves_local_target_when_commit_fails() {
         let directory = std::env::temp_dir().join(format!("fstty-restore-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&directory)
             .await
@@ -1517,9 +1517,9 @@ mod tests {
             .await
             .expect("无法创建原文件");
 
-        assert!(finalize_local_file(&temp, &target, &backup, true)
-            .await
-            .is_err());
+        let mut guard = DownloadGuard::new(true);
+        guard.check(&target).await.unwrap();
+        assert!(guard.commit(&temp, &target).await.is_err());
         assert_eq!(
             tokio::fs::read(&target).await.expect("原文件未恢复"),
             b"original"

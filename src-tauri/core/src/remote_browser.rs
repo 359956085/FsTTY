@@ -1,4 +1,7 @@
 //! Read-only GUI directory state. FsTTY owns connection identity and SFTP; no SDK or UI types.
+pub mod drag;
+pub mod navigation;
+pub mod selection;
 use crate::models::{AppError, FileEntry};
 use std::{
     future::Future,
@@ -30,7 +33,7 @@ pub struct Status {
     pub revision: u64,
     pub target: Option<Target>,
     /// Failed navigation leaves the last successful directory and its rows together.
-    pub directory: Option<Directory>,
+    pub directory: Option<Arc<Directory>>,
     pub pending_path: Option<String>,
     /// Keep a failed first navigation retryable even before a directory has loaded.
     pub requested_path: Option<String>,
@@ -50,13 +53,16 @@ struct Request {
 struct State {
     sequence: u64,
     worker_running: bool,
+    reported_directory: Option<String>,
     queued: Option<Request>,
+    refresh_after_read: bool,
     status: Status,
 }
 impl State {
     fn invalidate(&mut self) {
         self.sequence += 1;
         self.queued = None;
+        self.refresh_after_read = false;
         self.status.pending_path = None;
     }
 }
@@ -88,6 +94,7 @@ impl Controller {
         }
         s.invalidate();
         s.status.target = Some(target.clone());
+        s.reported_directory = None;
         s.status.directory = None;
         s.status.error = None;
         self.request(&mut s, target, initial_path);
@@ -99,6 +106,7 @@ impl Controller {
     pub fn clear(&self) {
         let mut s = self.state.lock().unwrap();
         s.invalidate();
+        s.reported_directory = None;
         s.status = Status {
             revision: s.status.revision + 1,
             ..Default::default()
@@ -113,12 +121,48 @@ impl Controller {
         self.request(&mut s, expected.clone(), path);
         true
     }
+    /// Follow a newly reported live terminal directory, never a remembered prior-process hint.
+    /// A repeated report must not undo manual browsing or retry failed SFTP on every UI frame.
+    pub fn report_directory(&self, expected: &Target, path: &str) -> bool {
+        if !crate::workspace_state::valid_directory(path, false) {
+            return false;
+        }
+        let mut s = self.state.lock().unwrap();
+        if s.status.target.as_ref() != Some(expected)
+            || s.reported_directory.as_deref() == Some(path)
+        {
+            return false;
+        }
+        s.reported_directory = Some(path.into());
+        if s.status.requested_path.as_deref() == Some(path) {
+            return false;
+        }
+        self.request(&mut s, expected.clone(), path.into());
+        true
+    }
     pub fn refresh(&self, expected: &Target) -> bool {
         let mut s = self.state.lock().unwrap();
         if s.status.target.as_ref() != Some(expected) {
             return false;
         }
         let Some(path) = s.status.requested_path.clone() else {
+            return false;
+        };
+        self.request(&mut s, expected.clone(), path);
+        true
+    }
+    /// A finished remote write must not retry failed navigation or override
+    /// a newer path. A queued read already sees the change when it starts.
+    pub fn refresh_after_change(&self, expected: &Target) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if s.status.target.as_ref() != Some(expected) || s.status.error.is_some() {
+            return false;
+        }
+        if s.status.busy() {
+            s.refresh_after_read = s.queued.is_none();
+            return true;
+        }
+        let Some(path) = s.status.directory.as_ref().map(|d| d.path.clone()) else {
             return false;
         };
         self.request(&mut s, expected.clone(), path);
@@ -154,7 +198,9 @@ impl Controller {
                     };
                     request
                 };
-                let result = store.list(request.target.clone(), request.path).await;
+                let result = store
+                    .list(request.target.clone(), request.path.clone())
+                    .await;
                 // No strong state/Controller is held across the read. The last view owner
                 // can disappear; the current read drains, and no queued read is started.
                 let Some(state) = weak.upgrade() else { return };
@@ -162,10 +208,16 @@ impl Controller {
                 if s.sequence == request.sequence
                     && s.status.target.as_ref() == Some(&request.target)
                 {
+                    // Drain the original read before refreshing. Keep the last
+                    // committed rows until the fresh snapshot is available.
+                    if std::mem::take(&mut s.refresh_after_read) && result.is_ok() {
+                        s.queued = Some(request);
+                        continue;
+                    }
                     s.status.pending_path = None;
                     s.status.revision += 1;
                     match result {
-                        Ok(directory) => s.status.directory = Some(directory),
+                        Ok(directory) => s.status.directory = Some(Arc::new(directory)),
                         Err(error) => s.status.error = Some(error),
                     }
                 }

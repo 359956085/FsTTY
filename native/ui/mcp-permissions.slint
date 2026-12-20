@@ -1,0 +1,54 @@
+import {VerticalBox,HorizontalBox,CheckBox,Button,ScrollView} from "std-widgets.slint";
+export struct McpPermissionRow{group:string,access:bool,read:bool,transfer:bool,write:bool,delete:bool,command:bool,policy:string}
+component GroupPermissions inherits VerticalBox{
+ in property<McpPermissionRow> value;in property<bool> english;in property<bool> locked;in property<int> refresh-serial;in property<color> text-color;
+ callback focused(string,bool);callback policy(string);in property<string> focus-group;in property<int> focus-serial;changed focus-serial=>{if root.focus-group==root.value.group{policy.focus();}}
+ callback edit(string,int,bool);callback geometry(string,float,float,bool);
+ changed refresh-serial=>{root.refresh();}
+ changed value=>{root.refresh();}
+ public function refresh(){access.checked=root.value.access;read.checked=root.value.read;transfer.checked=root.value.transfer;write.checked=root.value.write;delete.checked=root.value.delete;command.checked=root.value.command;root.geometry(root.value.group,(access.absolute-position.x+access.width/2)/1px,(access.absolute-position.y+access.height/2)/1px,access.checked);}
+ padding:0px;spacing:8px;
+ Text{text:root.value.group;color:root.text-color;font-weight:700;wrap:word-wrap;}
+ HorizontalBox{
+  HorizontalBox{access:=CheckBox{text:"";accessible-label:root.value.group+" "+(root.english?"Access":"访问");checked:root.value.access;enabled:!root.locked;toggled=>{root.edit(root.value.group,0,self.checked);}}Text{text:root.english?"Access":"访问";color:root.text-color;vertical-alignment:center;wrap:word-wrap;horizontal-stretch:1;TouchArea{enabled:!root.locked;clicked=>{access.focus();root.edit(root.value.group,0,!access.checked);}}}}
+  HorizontalBox{read:=CheckBox{text:"";accessible-label:root.value.group+" "+(root.english?"File read":"文件读取");checked:root.value.read;enabled:!root.locked;toggled=>{root.edit(root.value.group,1,self.checked);}}Text{text:root.english?"File read":"文件读取";color:root.text-color;vertical-alignment:center;wrap:word-wrap;horizontal-stretch:1;TouchArea{enabled:!root.locked;clicked=>{read.focus();root.edit(root.value.group,1,!read.checked);}}}}
+  HorizontalBox{transfer:=CheckBox{text:"";accessible-label:root.value.group+" "+(root.english?"Transfer":"文件传输");checked:root.value.transfer;enabled:!root.locked;toggled=>{root.edit(root.value.group,2,self.checked);}}Text{text:root.english?"Transfer":"文件传输";color:root.text-color;vertical-alignment:center;wrap:word-wrap;horizontal-stretch:1;TouchArea{enabled:!root.locked;clicked=>{transfer.focus();root.edit(root.value.group,2,!transfer.checked);}}}}
+ }
+ HorizontalBox{
+  HorizontalBox{write:=CheckBox{text:"";accessible-label:root.value.group+" "+(root.english?"File editing":"文件编辑");checked:root.value.write;enabled:!root.locked;toggled=>{root.edit(root.value.group,3,self.checked);}}Text{text:root.english?"File editing":"文件编辑";color:root.text-color;vertical-alignment:center;wrap:word-wrap;horizontal-stretch:1;TouchArea{enabled:!root.locked;clicked=>{write.focus();root.edit(root.value.group,3,!write.checked);}}}}
+  HorizontalBox{delete:=CheckBox{text:"";accessible-label:root.value.group+" "+(root.english?"File deletion":"文件删除");checked:root.value.delete;enabled:!root.locked;toggled=>{root.edit(root.value.group,4,self.checked);}}Text{text:root.english?"File deletion":"文件删除";color:root.text-color;vertical-alignment:center;wrap:word-wrap;horizontal-stretch:1;TouchArea{enabled:!root.locked;clicked=>{delete.focus();root.edit(root.value.group,4,!delete.checked);}}}}
+  HorizontalBox{command:=CheckBox{text:"";accessible-label:root.value.group+" "+(root.english?"Commands":"命令执行");checked:root.value.command;enabled:!root.locked;toggled=>{root.edit(root.value.group,5,self.checked);}}Text{text:root.english?"Commands":"命令执行";color:root.text-color;vertical-alignment:center;wrap:word-wrap;horizontal-stretch:1;TouchArea{enabled:!root.locked;clicked=>{command.focus();root.edit(root.value.group,5,!command.checked);}}}}
+ }
+ HorizontalBox{Text{text:root.value.policy;color:root.text-color;wrap:word-wrap;horizontal-stretch:1;}policy:=Button{text:root.english?"Command policy":"命令策略";enabled:!root.locked;clicked=>{root.policy(root.value.group);}changed has-focus=>{root.focused(root.value.group,self.has-focus);}}}
+}
+export component McpPermissionsPanel inherits ScrollView{
+ in property<bool> english;in property<bool> locked;in property<bool> busy;in property<bool> saving;in property<bool> loaded;in property<bool> stale;in property<bool> dirty;in property<bool> saved;
+ in property<[McpPermissionRow]> rows;in property<string> error;in property<string> tools;
+ in property<color> text-color;in property<color> error-color;property<int> refresh-serial;
+ out property<string> focused-policy-group;
+ callback policy(string);property<string> focus-group;property<int> focus-serial;public function focus-policy(g:string){root.focus-group=g;root.focus-serial+=1;}
+ callback edit(string,int,bool);callback save();callback reload(bool);
+ public function refresh(){root.refresh-serial+=1;}
+ public function focus-default(){reload.focus();}public function top(){root.content-y=0px;root.refresh();}
+ out property<float> access-x;out property<float> access-y;out property<bool> actual-access;
+ out property<bool> save-enabled:save.enabled;out property<bool> reload-enabled:reload.enabled;
+ out property<bool> reload-focused:reload.has-focus;
+ VerticalBox{padding:24px;spacing:16px;
+  Text{text:root.english?"MCP group permissions":"MCP 分组权限";color:root.text-color;font-size:22px;font-weight:700;}
+  Text{text:root.english?"Saved permissions apply to new requests immediately. Command execution is high risk and can bypass file editing and deletion restrictions. Remote deletion cannot be undone.":"权限保存后对新请求立即生效。命令执行属于高风险权限，可绕过文件编辑和删除限制；远程删除无法撤销。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{
+   save:=Button{text:root.english?"Save permissions":"保存权限";enabled:!root.locked&&!root.busy&&root.loaded&&!root.stale&&root.dirty;clicked=>{root.save();}}
+   reload:=Button{text:root.dirty?(root.english?"Discard draft and reload":"放弃草稿并重新读取"):(root.english?"Read again":"重新读取");enabled:!root.locked&&!root.busy;clicked=>{root.reload(root.dirty);}}
+  }
+  if root.busy:Text{text:root.saving?(root.english?"Saving…":"正在保存…"):(root.english?"Reading permissions…":"正在读取权限…");color:root.text-color;}
+  if root.stale:Text{text:root.english?"Permissions are unconfirmed. Reload before editing or saving.":"权限状态尚未确认，请重新读取后再编辑或保存。";color:root.text-color;wrap:word-wrap;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  if root.saved:Text{text:root.english?"Permissions saved":"权限已保存";color:root.text-color;}
+  if root.loaded&&root.rows.length==0:Text{text:root.english?"No SSH session groups":"暂无 SSH 会话分组";color:root.text-color;}
+  for row in root.rows:GroupPermissions{focused(g,on)=>{if on{root.focused-policy-group=g;}else if root.focused-policy-group==g{root.focused-policy-group="";}}focus-group:root.focus-group;focus-serial:root.focus-serial;policy(g)=>{root.policy(g);}value:row;english:root.english;locked:root.locked||root.busy||!root.loaded||root.stale;refresh-serial:root.refresh-serial;text-color:root.text-color;edit(g,f,v)=>{root.edit(g,f,v);}geometry(g,x,y,v)=>{if root.rows.length>0&&g==root.rows[0].group{root.access-x=x;root.access-y=y;root.actual-access=v;}}}
+  Text{text:root.english?"Confirming a command policy updates this draft. Save permissions to apply the changes.":"命令策略确认后更新本页草稿；请保存权限以应用修改。";color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english?"Tools by permission":"权限对应工具";color:root.text-color;font-weight:700;}
+  Text{text:root.tools;color:root.text-color;wrap:word-wrap;}
+  Rectangle{min-height:16px;vertical-stretch:1;}
+ }
+}

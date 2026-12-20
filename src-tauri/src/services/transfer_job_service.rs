@@ -1,7 +1,9 @@
 mod download_batch;
 mod tree;
 
-use super::connection_manager::{TransferReporter, MAX_CONCURRENT_DOWNLOADS};
+use super::connection_manager::{
+    DownloadGuard, TransferOutcome, TransferReporter, MAX_CONCURRENT_DOWNLOADS,
+};
 use super::connection_paths::normalize_remote_path;
 use super::ConnectionManager;
 use crate::event_sink::EventSink as Channel;
@@ -9,6 +11,7 @@ use crate::models::{
     AppError, StartTransferJobRequest, TransferConflictDecision, TransferEvent,
     TransferJobDirection, TransferJobEvent, TransferJobState, TransferJobSummary,
 };
+use fstty_core::file_tasks::MAX_UPLOAD_ROOTS;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -20,43 +23,60 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const MAX_JOBS: usize = 256;
-const MAX_UPLOAD_FILES: usize = 256;
 
 struct TransferJob {
+    english: bool,
     summary: Mutex<TransferJobSummary>,
     channel: Mutex<Option<Channel<TransferJobEvent>>>,
     active_transfer_id: Mutex<Option<String>>,
     decision: Mutex<Option<TransferConflictDecision>>,
     decision_notify: Notify,
-    cancelled: Arc<AtomicBool>,
     cancellation: CancellationToken,
     worker_done: CancellationToken,
     drain_deadline: std::sync::OnceLock<tokio::time::Instant>,
     batch_transfers: Mutex<HashMap<String, usize>>,
-    batch_progress: Mutex<HashMap<usize, (u64, u64)>>,
+    batch_progress: Mutex<download_batch::BatchProgress>,
     batch_conflict: Mutex<()>,
 }
 
 impl TransferJob {
     fn new(summary: TransferJobSummary) -> Self {
         Self {
+            english: false,
             summary: Mutex::new(summary),
             channel: Mutex::new(None),
             active_transfer_id: Mutex::new(None),
             decision: Mutex::new(None),
             decision_notify: Notify::new(),
-            cancelled: Arc::new(AtomicBool::new(false)),
             cancellation: CancellationToken::new(),
             worker_done: CancellationToken::new(),
             drain_deadline: Default::default(),
             batch_transfers: Mutex::new(HashMap::new()),
-            batch_progress: Mutex::new(HashMap::new()),
+            batch_progress: Mutex::default(),
             batch_conflict: Mutex::new(()),
         }
     }
 
     async fn snapshot(&self) -> TransferJobSummary {
         self.summary.lock().await.clone()
+    }
+
+    // Only consult this after all file workers have settled. A late request
+    // cannot cancel work that is already fully accounted for.
+    async fn interrupted_batch(&self) -> bool {
+        if !self.cancellation.is_cancelled() {
+            return false;
+        }
+        let s = self.summary.lock().await;
+        s.details.item_total == 0 || s.details.processed_items < s.details.item_total
+    }
+
+    async fn begin_conflict(&self) {
+        self.update(|s| {
+            s.state = TransferJobState::WaitingForConflict;
+            s.conflict_id = Some(Uuid::new_v4().to_string());
+        })
+        .await;
     }
 
     async fn update(&self, update: impl FnOnce(&mut TransferJobSummary)) {
@@ -102,37 +122,37 @@ impl TransferJob {
         if active_transfer.as_deref() != Some(transfer_id) {
             return;
         }
-        let (transferred_bytes, total_bytes, cancelled) = match event {
-            TransferEvent::Progress {
-                transferred_bytes,
-                total_bytes,
-                ..
-            }
-            | TransferEvent::Completed {
-                transferred_bytes,
-                total_bytes,
-                ..
-            } => (transferred_bytes, total_bytes, false),
-            TransferEvent::Cancelled {
-                transferred_bytes,
-                total_bytes,
-                ..
-            } => (transferred_bytes, total_bytes, true),
-        };
-        if cancelled {
-            self.cancelled.store(true, Ordering::Release);
-        }
+        let (transferred_bytes, total_bytes) = progress_bytes(event);
         self.update(|summary| {
             if summary.state.is_terminal() {
                 return;
             }
             summary.transferred_bytes = summary.transferred_bytes.max(transferred_bytes);
             summary.total_bytes = total_bytes;
-            if cancelled {
-                summary.state = TransferJobState::Cancelled;
-            }
         })
         .await;
+    }
+}
+
+// Progress can be coalesced. Only the worker publishes the terminal job state
+// once it has reconciled the counters and cleaned up outstanding transfers.
+fn progress_bytes(event: TransferEvent) -> (u64, u64) {
+    match event {
+        TransferEvent::Progress {
+            transferred_bytes,
+            total_bytes,
+            ..
+        }
+        | TransferEvent::Completed {
+            transferred_bytes,
+            total_bytes,
+            ..
+        }
+        | TransferEvent::Cancelled {
+            transferred_bytes,
+            total_bytes,
+            ..
+        } => (transferred_bytes, total_bytes),
     }
 }
 
@@ -154,10 +174,21 @@ impl Default for TransferJobService {
 }
 
 impl TransferJobService {
+    #[cfg(test)]
     pub async fn start(
         &self,
         connection_manager: ConnectionManager,
         request: StartTransferJobRequest,
+    ) -> Result<TransferJobSummary, AppError> {
+        self.start_localized(connection_manager, request, crate::models::Language::ZhCn)
+            .await
+    }
+
+    pub(crate) async fn start_localized(
+        &self,
+        connection_manager: ConnectionManager,
+        request: StartTransferJobRequest,
+        language: crate::models::Language,
     ) -> Result<TransferJobSummary, AppError> {
         let (runtime_id, connection_id, direction, file_name, batch_total) =
             validate_request(&connection_manager, &request).await?;
@@ -169,7 +200,13 @@ impl TransferJobService {
             connection_id,
             direction,
             file_name,
-            batch_index: 1,
+            // Serial uploads show the current file (one-based). Parallel
+            // downloads count settled files, starting before the first result.
+            batch_index: if matches!(&request, StartTransferJobRequest::DownloadBatch { .. }) {
+                0
+            } else {
+                1
+            },
             batch_total,
             transferred_bytes: 0,
             total_bytes: 0,
@@ -187,7 +224,10 @@ impl TransferJobService {
             skipped: 0,
             failed: 0,
         };
-        let job = Arc::new(TransferJob::new(summary.clone()));
+        let job = Arc::new(TransferJob {
+            english: language == crate::models::Language::EnUs,
+            ..TransferJob::new(summary.clone())
+        });
         {
             let mut jobs = self.jobs.lock().await;
             if self.stopping.load(Ordering::Acquire)
@@ -308,6 +348,17 @@ impl TransferJobService {
         job_id: &str,
         decision: TransferConflictDecision,
     ) -> Result<(), AppError> {
+        self.resolve_observed_conflict(job_id, None, decision).await
+    }
+
+    // A restored window may still display the preceding conflict. Recheck at
+    // the worker's decision lock, after the native controller's snapshot check.
+    pub(crate) async fn resolve_observed_conflict(
+        &self,
+        job_id: &str,
+        expected: Option<&str>,
+        decision: TransferConflictDecision,
+    ) -> Result<(), AppError> {
         let job = self
             .jobs
             .lock()
@@ -317,7 +368,10 @@ impl TransferJobService {
             .ok_or_else(|| AppError::NotFound("后台传输任务不存在".to_owned()))?;
         let mut pending = job.decision.lock().await;
         let summary = job.summary.lock().await;
-        if summary.state != TransferJobState::WaitingForConflict || pending.is_some() {
+        if summary.state != TransferJobState::WaitingForConflict
+            || pending.is_some()
+            || expected.is_some_and(|id| summary.conflict_id.as_deref() != Some(id))
+        {
             return Err(AppError::Conflict("后台传输任务未等待冲突处理".to_owned()));
         }
         drop(summary);
@@ -359,9 +413,7 @@ impl TransferJobService {
                 || active_transfer_id.as_deref() == Some(id)
                 || batch_transfers.iter().any(|transfer_id| transfer_id == id)
             {
-                job.cancelled.store(true, Ordering::Release);
                 job.cancellation.cancel();
-                job.decision_notify.notify_one();
                 if let Some(transfer_id) = active_transfer_id {
                     let _ = connection_manager.cancel_transfer(&transfer_id).await;
                 }
@@ -382,9 +434,7 @@ impl TransferJobService {
             for (id, job) in jobs.iter() {
                 if matches(&*job.summary.lock().await) {
                     let deadline = *job.drain_deadline.get_or_init(|| deadline);
-                    job.cancelled.store(true, Ordering::Release);
                     job.cancellation.cancel();
-                    job.decision_notify.notify_one();
                     selected.push((id.clone(), job.clone(), deadline));
                 }
             }
@@ -465,7 +515,7 @@ async fn validate_request(
             remote_directory,
         } => {
             if local_paths.is_empty()
-                || local_paths.len() > MAX_UPLOAD_FILES
+                || local_paths.len() > MAX_UPLOAD_ROOTS
                 || local_paths.iter().any(|path| !valid_local_path(path))
             {
                 return Err(AppError::Validation("上传批次参数无效".to_owned()));
@@ -545,7 +595,9 @@ async fn run_download(
     local_path: String,
     download_slots: Arc<Semaphore>,
 ) {
-    let Some(_permit) = download_batch::acquire_download_slot(&job, download_slots).await else {
+    let Some(mut permit) =
+        download_batch::acquire_download_slot(&job, download_slots.clone()).await
+    else {
         finish_cancelled(&job).await;
         return;
     };
@@ -554,9 +606,9 @@ async fn run_download(
         summary.queued_count = 0;
     })
     .await;
-    let mut overwrite = false;
+    let mut guard = DownloadGuard::default();
     loop {
-        if job.cancelled.load(Ordering::Acquire) {
+        if job.cancellation.is_cancelled() {
             finish_cancelled(&job).await;
             return;
         }
@@ -568,19 +620,16 @@ async fn run_download(
                 &connection_id,
                 &transfer_id,
                 &remote_path,
+                1,
                 &local_path,
-                overwrite,
+                &mut guard,
                 reporter,
             )
             .await;
         let _ = progress_task.await;
         job.set_active_transfer(None).await;
-        if job.cancelled.load(Ordering::Acquire) {
-            finish_cancelled(&job).await;
-            return;
-        }
         match result {
-            Ok(()) => {
+            Ok(TransferOutcome::Committed) => {
                 job.update(|summary| {
                     summary.state = TransferJobState::Completed;
                     summary.downloaded = 1;
@@ -589,12 +638,43 @@ async fn run_download(
                 .await;
                 return;
             }
-            Err(AppError::Conflict(_)) if !overwrite => {
-                job.update(|summary| summary.state = TransferJobState::WaitingForConflict)
-                    .await;
+            Ok(TransferOutcome::CleanupRequired(notice)) => {
+                let cancelled = notice.cancelled();
+                let message = notice.message(job.english);
+                job.update(|summary| {
+                    summary.state = if cancelled {
+                        TransferJobState::Cancelled
+                    } else {
+                        summary.failed = 1;
+                        TransferJobState::Failed
+                    };
+                    summary.active_count = 0;
+                    summary.message = Some(message);
+                })
+                .await;
+                return;
+            }
+            Ok(TransferOutcome::Cancelled) => {
+                finish_cancelled(&job).await;
+                return;
+            }
+            Err(_) if job.cancellation.is_cancelled() => {
+                finish_cancelled(&job).await;
+                return;
+            }
+            Err(AppError::Conflict(_)) if !guard.overwrite => {
+                drop(permit);
+                job.begin_conflict().await;
                 match wait_for_conflict_decision(&connection_manager, &job, &connection_id).await {
                     TransferConflictDecision::Overwrite => {
-                        overwrite = true;
+                        let Some(next) =
+                            download_batch::reserve_overwrite(&job, download_slots.clone()).await
+                        else {
+                            finish_cancelled(&job).await;
+                            return;
+                        };
+                        permit = next;
+                        guard.overwrite = true;
                         job.update(|summary| summary.state = TransferJobState::Running)
                             .await;
                     }
@@ -646,17 +726,20 @@ async fn wait_for_conflict_decision(
     connection_id: &str,
 ) -> TransferConflictDecision {
     loop {
-        if job.cancelled.load(Ordering::Acquire) {
+        if job.cancellation.is_cancelled() {
             return TransferConflictDecision::Cancel;
         }
         let mut pending = job.decision.lock().await;
         if let Some(decision) = pending.take() {
             // 与决策提交使用同一加锁顺序，原子离开等待态，防止迟到决策污染下一批次。
-            job.summary.lock().await.state = TransferJobState::Running;
+            let mut summary = job.summary.lock().await;
+            summary.state = TransferJobState::Running;
+            summary.conflict_id = None;
             return decision;
         }
         drop(pending);
         tokio::select! {
+            _ = job.cancellation.cancelled() => return TransferConflictDecision::Cancel,
             _ = job.decision_notify.notified() => {}
             _ = tokio::time::sleep(Duration::from_secs(1)) => {
                 if connection_manager.session_id(connection_id).await.is_err() {
@@ -665,6 +748,16 @@ async fn wait_for_conflict_decision(
             }
         }
     }
+}
+
+fn record_recovery_notice(summary: &mut TransferJobSummary, notice: String) {
+    // Keep the latest recovery path visible without growing every progress
+    // snapshot without bound when cleanup keeps failing.
+    summary.message = Some(match summary.message.take() {
+        Some(previous) if previous.len() + notice.len() <= 8192 => format!("{notice}\n{previous}"),
+        Some(_) => format!("{notice}\n另有较早的任务提示未显示"),
+        None => notice,
+    });
 }
 
 async fn finish_cancelled(job: &TransferJob) {
@@ -855,8 +948,39 @@ mod tests {
         job.worker_done.cancel();
         service.cleanup_orphans(&[]).await;
 
-        assert!(job.cancelled.load(Ordering::Acquire));
+        assert!(job.cancellation.is_cancelled());
         assert!(service.summaries().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn 取消进度先更新字节且仅在清空队列后发布终态() {
+        let mut initial = summary(TransferJobState::Running);
+        initial.active_count = 1;
+        initial.queued_count = 1;
+        initial.batch_total = 2;
+        let job = Arc::new(TransferJob::new(initial));
+        job.set_active_transfer(Some("first".into())).await;
+        let (reporter, task) = job_reporter(job.clone(), "first".into());
+        job.cancellation.cancel();
+        reporter.emit(TransferEvent::Cancelled {
+            transfer_id: "first".into(),
+            transferred_bytes: 7,
+            total_bytes: 10,
+        });
+        drop(reporter);
+        task.await.unwrap();
+        let pending = job.snapshot().await;
+        assert_eq!(pending.transferred_bytes, 7);
+        assert!(!pending.state.is_terminal());
+        job.set_active_transfer(None).await;
+        finish_cancelled(&job).await;
+        let done = job.attach(Channel::new(|_| Ok(()))).await.unwrap();
+        assert_eq!(done.state, TransferJobState::Cancelled);
+        assert_eq!(
+            (done.active_count, done.queued_count, done.uploaded),
+            (0, 0, 0)
+        );
+        assert_eq!((done.transferred_bytes, done.total_bytes), (7, 10));
     }
 
     #[tokio::test]
@@ -982,7 +1106,7 @@ mod tests {
         let manager = ConnectionManager::new(&directory);
         for direction in [TransferJobDirection::Upload, TransferJobDirection::Download] {
             let job = Arc::new(TransferJob::new(summary(TransferJobState::Running)));
-            job.cancelled.store(true, Ordering::Release);
+            job.cancellation.cancel();
             match direction {
                 TransferJobDirection::Permissions => unreachable!("test covers transfers"),
                 TransferJobDirection::Upload => {

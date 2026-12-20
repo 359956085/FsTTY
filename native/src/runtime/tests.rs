@@ -1410,3 +1410,132 @@ async fn ssh_fixture_preserves_cleanup_failure_alongside_shell_mismatch() {
     assert!(app.shutdown().await.is_err());
     assert_eq!(host.closes.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn file_connection_is_an_immutable_live_ssh_target_and_is_hidden_on_close() {
+    let host = Arc::new(FakeHost {
+        remote: Some(RemoteMetadata {
+            home_path: "/home/fixture".into(),
+            shell_name: None,
+        }),
+        ..Default::default()
+    });
+    let app = Workspace::new(host, tokio::runtime::Handle::current(), false);
+    let t = app
+        .restore(
+            Uuid::new_v4(),
+            Open::Ssh("saved-profile".into()),
+            "dormant".into(),
+            None,
+        )
+        .unwrap();
+    assert!(t.file_connection().is_none());
+    app.reconnect(t.id()).unwrap();
+    eventually(|| {
+        app.terminals().iter().any(|live| {
+            live.id() == t.id()
+                && !live.same_instance(&t)
+                && live.snapshot().phase == Phase::Running
+        })
+    })
+    .await;
+    assert!(t.file_connection().is_none());
+    let t = app
+        .terminals()
+        .into_iter()
+        .find(|live| live.id() == t.id())
+        .unwrap();
+    let c = t.file_connection().unwrap();
+    assert_eq!(c.target.tab, t.id());
+    assert_eq!(Some(c.target.generation), t.generation());
+    assert_eq!(c.target.connection, t.id().to_string());
+    assert_ne!(c.target.connection, "saved-profile");
+    assert_eq!(c.home, "/home/fixture");
+    t.0.snapshot
+        .send_modify(|s| s.directory = Some("/tmp".into()));
+    assert_eq!(t.file_connection(), Some(c));
+    t.request_close();
+    assert!(t.file_connection().is_none());
+    t.closed().await.unwrap();
+    app.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn local_terminal_never_exposes_a_remote_file_connection() {
+    let host = Arc::new(FakeHost {
+        local_token: Some("local".into()),
+        remote: Some(RemoteMetadata {
+            home_path: "/fake".into(),
+            shell_name: None,
+        }),
+        ..Default::default()
+    });
+    let app = Workspace::new(host, tokio::runtime::Handle::current(), false);
+    let t = app
+        .start(crate::local(crate::LocalShell::Cmd, false))
+        .unwrap();
+    eventually(|| t.snapshot().phase == Phase::Running).await;
+    assert!(t.file_connection().is_none());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn changing_remote_clipboard_policy_updates_running_and_new_sessions_without_rebuilding() {
+    let host = Arc::new(FakeHost::default());
+    let workspace = workspace(&host, true);
+    let terminal = running(&workspace).await;
+    let screen = terminal.screen().unwrap();
+    {
+        let mut s = screen.lock().unwrap();
+        s.attach();
+        s.set_active(true);
+    }
+    let generation = terminal.generation();
+    let mut events = terminal.subscribe_view();
+    for (index, allow) in [false, true, false].into_iter().enumerate() {
+        workspace.set_remote_clipboard(allow);
+        assert_eq!(workspace.remote_clipboard_allowed(), allow);
+        let bytes = format!("\x1b]52;c;aGVsbG8=\x07\x1b]0;policy-{index}\x07");
+        output(&host, &terminal)
+            .data(bytes.as_bytes())
+            .await
+            .unwrap();
+        eventually(|| terminal.snapshot().title == format!("policy-{index}")).await;
+        if allow {
+            let event = timeout(Duration::from_secs(1), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(event,ViewEvent::Clipboard{text,..}if text=="hello"));
+        } else {
+            assert!(events.try_recv().is_err());
+        }
+        assert!(Arc::ptr_eq(&screen, &terminal.screen().unwrap()));
+        assert_eq!(generation, terminal.generation());
+    }
+    workspace.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn delayed_open_uses_latest_remote_clipboard_policy() {
+    let host = Arc::new(FakeHost::default());
+    host.open_gate.send_replace(false);
+    let workspace = workspace(&host, true);
+    let terminal = workspace.start(Open::Ssh("delayed".into())).unwrap();
+    eventually(|| host.opening.load(Ordering::SeqCst) == 1).await;
+    workspace.set_remote_clipboard(false);
+    host.open_gate.send_replace(true);
+    eventually(|| terminal.snapshot().phase == Phase::Running).await;
+    let mut events = terminal.subscribe_view();
+    {
+        let s = terminal.screen().unwrap();
+        let mut s = s.lock().unwrap();
+        s.attach();
+        s.set_active(true);
+    }
+    output(&host, &terminal)
+        .data(b"\x1b]52;c;aGVsbG8=\x07\x1b]0;blocked\x07")
+        .await
+        .unwrap();
+    eventually(|| terminal.snapshot().title == "blocked").await;
+    assert!(events.try_recv().is_err());
+    workspace.shutdown().await.unwrap();
+}

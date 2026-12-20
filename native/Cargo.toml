@@ -24,5 +24,7 @@ slint-term-transport = { version = "=0.1.0-alpha.3", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
+time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
+
 [build-dependencies]
 slint-build = "~1.19.0"

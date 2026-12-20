@@ -1977,6 +1977,7 @@ dependencies = [
  "slint-term",
  "slint-term-core",
  "slint-term-transport",
+ "time",
  "tokio",
  "uuid",
 ]

@@ -1,4 +1,11 @@
 fn main() {
+    // Generated native widget initialization needs more stack in unoptimized Windows builds.
+    // Reserve virtual address space only; keep the release linker settings unchanged.
+    if std::env::var("PROFILE").as_deref() == Ok("debug")
+        && std::env::var("TARGET").is_ok_and(|t| t.ends_with("windows-msvc"))
+    {
+        println!("cargo:rustc-link-arg-bin=fstty-native=/STACK:16777216");
+    }
     let directory = std::env::var_os("DEP_SLINT_TERM_UI_UI").expect("slint-term UI directory");
     let config = slint_build::CompilerConfiguration::new().with_library_paths(
         [("slint-term".to_owned(), std::path::PathBuf::from(directory))].into(),

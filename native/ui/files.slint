@@ -1,0 +1,426 @@
+import {FileHint} from "file-hint.slint";
+import {ProgressTrack} from "progress-track.slint";
+import {Icons,IconButton} from "icons.slint";
+import {VerticalBox,HorizontalBox,LineEdit,ScrollView,Button} from "std-widgets.slint";
+export struct FileRow {name:string,path:string,size:string,modified:string,permissions:string,directory:bool,link:bool,token:string,selected:bool}
+
+// Both file lists use a virtual row model. Track the unobstructed region
+// only, excluding fixed headers and overlaid horizontal scrollbars.
+export component FileListScope inherits FocusScope {
+    in property<bool> keep-active-visible;
+    in property<int> active-index;
+    in property<int> row-count;
+    in property<length> row-height;
+    in property<length> visible-extent;
+    in-out property<length> scroll-offset;
+    out property<int> page-rows: max(1, floor(root.visible-extent / root.row-height));
+    private property<length> previous-extent;
+
+    public function reveal-active() {
+        if root.active-index >= 0 && root.active-index < root.row-count && root.visible-extent > 0px {
+            let top = root.active-index * root.row-height;
+            let limit = max(0px, root.row-count * root.row-height - root.visible-extent);
+            root.scroll-offset = clamp(root.scroll-offset, -min(top, limit),
+                                       -max(0px, top + root.row-height - root.visible-extent));
+        }
+    }
+
+    changed visible-extent => {
+        let top = root.active-index * root.row-height + root.scroll-offset;
+        // Never pull the user back to an off-screen selection after manual scrolling.
+        if (root.has-focus || root.keep-active-visible) && root.visible-extent < root.previous-extent &&
+           top >= 0px && top + root.row-height <= root.previous-extent + 0.5px {
+            root.reveal-active();
+        }
+        root.previous-extent = root.visible-extent;
+    }
+    @children
+}
+
+export struct FileBreadcrumb {label:string,path:string,token:string}
+// Freeze path and view token before a press; releasing after navigation/tab switch is harmless.
+component BreadcrumbAction inherits Rectangle {
+ in property<FileBreadcrumb> item; in property<bool> enabled; in property<color> text-color; in property<color> accent;
+ in property<bool> drop-highlight;callback zone(string,string,float,float,float,float);
+ callback activate(string,string);callback blur();callback focus-change(bool);callback observe(float,float);
+ in property<int> focus-serial;changed focus-serial=>{scope.focus();}
+ in property<int> observe-serial;changed observe-serial=>{root.observe((root.absolute-position.x+root.width/2)/1px,(root.absolute-position.y+root.height/2)/1px);root.zone(root.item.path,root.item.token,root.absolute-position.x/1px,root.absolute-position.y/1px,root.width/1px,root.height/1px);}
+ height:24px;min-width:28px;preferred-width:min(160px,max(28px,label.preferred-width+12px));horizontal-stretch:0;
+ background:root.drop-highlight?root.accent.with-alpha(0.3):touch.has-hover?root.accent.with-alpha(0.1):transparent;border-width:scope.has-focus?1px:0px;border-radius:4px;border-color:root.accent;forward-focus:scope;
+ accessible-role:button;accessible-label:root.item.path;accessible-enabled:root.enabled;accessible-action-default=>{if root.enabled{root.activate(root.item.path,root.item.token);}}
+ scope:=FocusScope{enabled:root.enabled;property<bool> held;changed has-focus=>{root.focus-change(self.has-focus);if self.has-focus{root.blur();}else{self.held=false;}}key-pressed(e)=>{if e.text==Key.Return||e.text==" "{if !self.held{self.held=true;root.activate(root.item.path,root.item.token);}return accept;}return reject;}key-released(e)=>{if e.text==Key.Return||e.text==" "{self.held=false;return accept;}return reject;}}
+ label:=Text{x:6px;width:parent.width - 12px;height:parent.height;text:root.item.label;color:root.text-color;overflow:elide;vertical-alignment:center;}
+ touch:=TouchArea{enabled:root.enabled;property<string> path;property<string> token;property<bool> left;pointer-event(e)=>{if e.kind==PointerEventKind.down{self.left=e.button==PointerEventButton.left;self.path=root.item.path;self.token=root.item.token;scope.focus();root.blur();}if e.kind==PointerEventKind.cancel{self.left=false;}}clicked=>{if self.left{root.activate(self.path,self.token);}}}
+}
+
+// Freeze job and conflict IDs on pointer-down; a late release must not answer a newer conflict.
+component TransferAction inherits Rectangle {
+ height:28px;
+ in property<string> text;in property<string> job;in property<string> conflict;in property<bool> enabled;in property<color> surface;in property<color> text-color;in property<color> accent;
+ callback run(string,string);callback blur();out property<bool> focused:scope.has-focus;property<bool> held;
+ background:touch.has-hover?root.accent.with-alpha(0.15):root.surface;border-width:1px;border-radius:4px;border-color:scope.has-focus?root.accent:root.accent.with-alpha(0.35);forward-focus:scope;
+ accessible-role:button;accessible-label:root.text;accessible-enabled:root.enabled;accessible-action-default=>{if root.enabled{root.run(root.job,root.conflict);}}
+ scope:=FocusScope{enabled:root.enabled;changed has-focus=>{if self.has-focus{root.blur();}else{root.held=false;}}key-pressed(e)=>{if e.text==Key.Return||e.text==" "{if !root.held{root.held=true;root.run(root.job,root.conflict);}return accept;}return reject;}key-released(e)=>{if e.text==Key.Return||e.text==" "{root.held=false;return accept;}return reject;}}
+ Text{width:parent.width;height:parent.height;text:root.text;color:root.text-color;horizontal-alignment:center;vertical-alignment:center;}
+ touch:=TouchArea{enabled:root.enabled;property<string> job;property<string> conflict;property<bool> left;pointer-event(e)=>{if e.kind==PointerEventKind.down{self.left=e.button==PointerEventButton.left;self.job=root.job;self.conflict=root.conflict;scope.focus();root.blur();}if e.kind==PointerEventKind.cancel{self.left=false;}}clicked=>{if self.left{root.run(self.job,self.conflict);}}}
+}
+
+// Keep the action row outside the scrollable text. Short messages take only
+// their natural height. The file list has priority when vertical space is tight.
+component TransferNotice inherits Rectangle {
+    in property<string> message;
+    in property<string> job;
+    in property<color> text-color;
+    in property<color> accent;
+    in property<bool> enabled;
+    callback blur();
+    out property<bool> focused: keys.has-focus;
+    out property<length> offset: -view.content-y;
+    out property<length> range: max(0px, view.content-height - view.visible-height);
+    min-width: 0px;
+    min-height: root.message == "" ? 0px : min(body.preferred-height, 32px);
+    preferred-height: root.message == "" ? 0px : min(108px, body.preferred-height);
+    vertical-stretch: 0;
+    visible: root.message != "";
+    changed message => { view.content-y = 0px; }
+    changed job => { view.content-y = 0px; }
+    changed range => { view.content-y = clamp(view.content-y, -root.range, 0px); }
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled && root.range > 0px;
+        changed has-focus => { if self.has-focus { root.blur(); } }
+        key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.meta { return reject; }
+            if e.text == Key.Home { view.content-y = 0px; }
+            else if e.text == Key.End { view.content-y = -root.range; }
+            else if e.text == Key.UpArrow || e.text == Key.PageUp {
+                view.content-y = min(0px, view.content-y + (e.text == Key.UpArrow ? 16px : view.visible-height));
+            } else if e.text == Key.DownArrow || e.text == Key.PageDown {
+                view.content-y = max(-root.range, view.content-y - (e.text == Key.DownArrow ? 16px : view.visible-height));
+            } else { return reject; }
+            return accept;
+        }
+        view := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := Text {
+                width: view.visible-width;
+                text: root.message;
+                color: root.text-color;
+                wrap: word-wrap;
+                font-size: 11px;
+            }
+            TouchArea {
+                enabled: keys.enabled;
+                clicked => { keys.focus(); }
+            }
+        }
+    }
+    if keys.has-focus: Rectangle { border-width: 1px; border-color: root.accent; border-radius: 3px; }
+}
+
+// The drag preview affects layout immediately. Only a completed drag changes
+// the persisted width. Window-relative coordinates stay stable as the divider moves.
+component ColumnHandle inherits FocusScope {
+    in-out property<int> value;
+    in property<int> lower;
+    in property<int> upper;
+    in property<color> accent;
+    callback activate();
+    callback reveal(length);
+    private property<float> origin;
+    private property<int> preview;
+    private property<bool> dragging;
+    out property<length> extent: (root.dragging ? root.preview : root.value) * 1px;
+    width: 8px;
+    height: 24px;
+    accessible-role: slider;
+    accessible-value: root.extent / 1px;
+    accessible-value-minimum: root.lower;
+    accessible-value-maximum: root.upper;
+    accessible-value-step: 8;
+    accessible-action-increment => { root.adjust(8); }
+    accessible-action-decrement => { root.adjust(-8); }
+    function adjust(delta: int) {
+        if !root.dragging {
+            root.value = clamp(root.value + delta, root.lower, root.upper);
+            root.reveal(root.x + 4px);
+        }
+    }
+    changed has-focus => {
+        if root.has-focus {
+            root.activate();
+            if !root.dragging { root.reveal(root.x + 4px); }
+        } else {
+            root.dragging = false;
+        }
+    }
+    key-pressed(e) => {
+        if e.modifiers.control || e.modifiers.alt || e.modifiers.meta || e.modifiers.shift { return reject; }
+        if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+            root.adjust(e.text == Key.LeftArrow ? -8 : 8);
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        width: root.has-focus || touch.has-hover ? 2px : 1px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: 4px;
+        background: root.has-focus || touch.has-hover ? root.accent : root.accent.with-alpha(0.32);
+    }
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.origin = (self.absolute-position.x + self.mouse-x) / 1px;
+                root.preview = root.value;
+                root.dragging = true;
+                root.focus();
+            }
+            if e.kind == PointerEventKind.cancel { root.dragging = false; }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging {
+                root.value = root.preview;
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging && self.pressed {
+                root.preview = clamp(round(root.value + (self.absolute-position.x + self.mouse-x) / 1px - root.origin), root.lower, root.upper);
+            }
+        }
+    }
+}
+
+export component FilePanel inherits Rectangle {
+  in property<bool> inline-edit;
+ callback name-click(string,string,bool);
+ callback reset-name-click();
+ in-out property<int> name-width;
+ in-out property<int> size-width;
+ in-out property<int> modified-width;
+ private property<length> size-start: name-handle.extent;
+ private property<length> modified-start: root.size-start + size-handle.extent;
+ private property<length> permissions-start: root.modified-start + modified-handle.extent;
+ function reveal-divider(edge: length) {
+    let right = scroll.visible-width - root.bar-width - 6px;
+    scroll.content-x = clamp(scroll.content-x, 6px - edge, right - edge);
+ }
+ in property<bool> compact;
+ in property<bool> local-hover;
+ in property<bool> drag-active;in property<bool> drag-held;in property<string> drag-target;in property<string> drag-feedback;
+ callback drag-begin(string,string,float,float)->bool;callback drag-motion(float,float)->bool;callback drag-end(float,float)->bool;callback drag-cancel();callback drag-zone(string,string,float,float,float,float);
+ // Fluent scrollbars overlay the viewport. A captured pointer can cross
+ // them without leaving the row, so exclude their tracks from drop targets.
+ private property<length> bar-size: 14px;
+ private property<length> bar-height: scroll.content-width > scroll.visible-width ? root.bar-size : 0px;
+ private property<length> bar-width: scroll.content-height > scroll.visible-height ? root.bar-size : 0px;
+ private property<length> crumb-bar-height: crumb-scroll.content-width > crumb-scroll.visible-width ? root.bar-size : 0px;
+ private property<length> list-height: max(0px, scroll.visible-height - root.bar-height);
+ out property<float> view-x:scroll.absolute-position.x/1px;out property<float> view-y:scroll.absolute-position.y/1px;
+ out property<float> view-width: max(0px, scroll.visible-width - root.bar-width)/1px;
+ out property<float> view-height:root.list-height/1px;
+ out property<float> view-right: (scroll.absolute-position.x + scroll.visible-width)/1px;
+ out property<float> crumb-view-x:crumb-scroll.absolute-position.x/1px;out property<float> crumb-view-y:crumb-scroll.absolute-position.y/1px;out property<float> crumb-view-width:crumb-scroll.visible-width/1px;
+ out property<float> crumb-view-height: max(0px, crumb-scroll.visible-height - root.crumb-bar-height)/1px;
+ out property<float> crumb-offset:crumb-scroll.content-x/1px;
+ out property<float> rows-origin-y:(scroll.absolute-position.y+24px)/1px;
+ in-out property<length> offset-y <=> scroll.content-y;in-out property<length> offset-x <=> scroll.content-x;
+ in property<[FileBreadcrumb]> breadcrumbs;callback breadcrumb(string,string);
+ property<int> breadcrumb-focus-serial;public function focus-breadcrumb(){root.breadcrumb-focus-serial+=1;}
+ property<bool> breadcrumbs-focused;property<int> observe-serial;out property<float> breadcrumb-x;out property<float> breadcrumb-y;public function observe-breadcrumbs(){root.observe-serial+=1;}
+ // The header is pinned. Keep a row above and below the viewport for fractional scroll.
+ private property<int> first-row: clamp(floor(-scroll.content-y / 28px) - 1, 0, root.rows.length);
+ out property<int> rendered-rows: min(root.rows.length - root.first-row, ceil(root.list-height / 28px) + 2);
+ in property<[FileRow]> rows;in property<bool> english;in property<bool> busy;in property<bool> actions-enabled;
+ in property<color> surface;in property<color> text-color;in property<color> accent;
+ in property<int> selected-count;in property<string> token;
+ in property<string> directory;in-out property<string> path;in property<string> error;in property<int> active:-1;
+ in property<bool> upload-enabled;callback upload();
+ out property<float> job-fill-start:track.fill-start;
+ out property<float> job-fill-ratio:track.fill-ratio;
+ in property<bool> job-visible;in property<bool> job-waiting;in property<bool> job-enabled;in property<string> job-name;in property<string> job-state;in property<string> job-error;in property<string> job-totals;in property<string> job-counts;in property<float> job-progress;in property<string> job-readout;in property<string> job-id;in property<string> job-conflict;callback job-action(string,string,int);
+ callback collapse();callback home();callback parent();callback refresh();callback navigate(string);callback row-action(string,string,bool);callback move(int);callback blur-terminal();callback select(string,string,bool,bool);callback clear-selection();callback context(string,string,float,float);
+ out property<bool> path-focused:path-input.has-focus;
+ out property<bool> list-focused:keys.has-focus;
+ out property<bool> controls-focused:name-handle.has-focus||size-handle.has-focus||modified-handle.has-focus||root.drag-held||root.breadcrumbs-focused||keys.has-focus||path-input.has-focus||up-button.has-focus||home-button.has-focus||refresh-button.has-focus||close-button.has-focus||upload-button.has-focus||overwrite.focused||skip.focused||cancel-task.focused||notice.focused;
+ out property<string> hint-text: hint.shown;
+ out property<length> job-name-x: title.absolute-position.x + title.width / 2;
+ out property<length> job-name-y: title.absolute-position.y + title.height / 2;
+ changed offset-x => { hint.clear(); }
+ changed offset-y => { hint.clear(); }
+ changed token => { hint.clear(); }
+ changed job-id => { hint.leave(0); }
+ changed job-name => { hint.leave(0); }
+ changed job-visible => { hint.clear(); }
+ out property<float> notice-offset:notice.offset/1px;
+ out property<float> notice-range:notice.range/1px;
+ out property<float> notice-y:(notice.absolute-position.y+notice.height/2)/1px;
+ out property<float> cancel-y:(cancel-task.absolute-position.y+cancel-task.height/2)/1px;
+ public function focus-path(){path-input.focus();root.blur-terminal();}
+ public function focus-list(){keys.focus();root.blur-terminal();}
+ out property<int> page-rows: keys.page-rows;
+ public function reveal-active(){keys.reveal-active();}
+ min-width:0px;background:root.surface;
+ VerticalBox {padding:8px;spacing:root.compact?3px:6px;
+  HorizontalBox {height:32px;Text{text:root.english ? "File manager" : "文件管理";font-weight:600;color:root.text-color;horizontal-stretch:1;vertical-alignment:center;}
+   upload-button:=Button{text:root.english?"Upload":"上传";enabled:root.actions-enabled&&root.upload-enabled&&!root.busy;clicked=>{root.blur-terminal();root.upload();}}
+   close-button:=IconButton{width:32px;symbol:Icons.chevron-right;accessible-label:root.english ? "Hide file manager" : "收起文件管理";clicked=>{root.collapse();}}
+  }
+  HorizontalBox {height:32px;spacing:4px;
+   up-button:=IconButton{width:32px;symbol:Icons.chevron-up;enabled:root.actions-enabled;accessible-label:root.english ? "Parent directory" : "上级目录";clicked=>{root.blur-terminal();root.parent();}}
+   home-button:=IconButton{width:32px;symbol:Icons.folder;enabled:root.actions-enabled;accessible-label:root.english ? "Home directory" : "主目录";clicked=>{root.blur-terminal();root.home();}}
+   path-input:=LineEdit{min-width:0px;text<=>root.path;enabled:root.actions-enabled;placeholder-text:root.english ? "Remote path" : "远程路径";accepted=>{root.blur-terminal();root.navigate(self.text);}changed has-focus=>{if self.has-focus{root.blur-terminal();}}}
+   refresh-button:=IconButton{width:32px;symbol:Icons.refresh;enabled:root.actions-enabled;accessible-label:root.english ? "Refresh files" : "刷新文件";clicked=>{root.blur-terminal();root.refresh();}}
+  }
+  crumb-scroll:=ScrollView{height:32px;vertical-stretch:0;content-width:max(self.visible-width,crumbs.preferred-width);content-height:self.visible-height;vertical-scrollbar-policy:always-off;
+   crumbs:=HorizontalBox{height:24px;padding:0px;spacing:2px;
+    for item[i] in root.breadcrumbs:HorizontalBox{padding:0px;spacing:2px;horizontal-stretch:0;
+     if i>0:Text{width:10px;text:"›";color:root.text-color.with-alpha(0.7);vertical-alignment:center;}
+     BreadcrumbAction{drop-highlight:root.drag-active&&root.drag-target==item.path;zone(p,t,x,y,w,h)=>{root.drag-zone(p,t,x,y,w,h);}focus-serial:i==0?root.breadcrumb-focus-serial:0;item:item;enabled:root.actions-enabled&&!root.busy;text-color:root.text-color;accent:root.accent;observe-serial:root.observe-serial;observe(x,y)=>{if i==0{root.breadcrumb-x=x;root.breadcrumb-y=y;}}activate(p,t)=>{root.blur-terminal();root.breadcrumb(p,t);}blur=>{root.blur-terminal();}focus-change(v)=>{root.breadcrumbs-focused=v;}}
+    }
+   }
+  }
+  if root.error!="": Text{text:root.error;wrap:word-wrap;color:root.text-color;}
+  if root.busy: Text{text:root.english ? "Loading…" : "正在加载…";color:root.text-color;}
+  keys:=FileListScope {
+   keep-active-visible:root.inline-edit;
+   active-index:root.active; row-count:root.rows.length; row-height:28px;
+   visible-extent:max(0px, root.list-height - 24px); scroll-offset <=> scroll.content-y;
+   min-height:72px;vertical-stretch:1;key-pressed(e)=>{if e.modifiers.control||e.modifiers.alt||e.modifiers.meta{return reject;}if e.text==Key.UpArrow||e.text==Key.DownArrow{root.move(e.text==Key.UpArrow ? -1:1);return accept;}if e.text==Key.Home||e.text==Key.End{root.move(e.text==Key.Home ? -2:2);return accept;}return reject;}
+   scroll:=ScrollView{width:parent.width;height:parent.height;content-width:max(root.permissions-start + 96px,self.visible-width);content-height:max(self.visible-height,24px+root.rows.length*28px+root.bar-height);
+    Rectangle {
+     x:0px; y:24px - scroll.content-y; width:scroll.content-width;
+     height:max(0px, root.list-height - 24px); clip:true;
+    for slot in root.rendered-rows:visible-row:=Rectangle{
+     property<int> index: root.first-row + slot;
+     property<FileRow> entry: root.rows[self.index];
+     x:0px;y:self.index*28px+scroll.content-y;height:28px;width:scroll.content-width;background:root.drag-active&&root.drag-target==visible-row.entry.path ? root.accent.with-alpha(0.35) : visible-row.entry.selected ? root.accent.with-alpha(0.18) : touch.has-hover ? root.accent.with-alpha(0.08) : transparent;border-width:self.index==root.active&&keys.has-focus ? 1px:0px;border-color:root.accent.with-alpha(0.55);
+     Image{x:4px;y:6px;width:16px;height:16px;source:visible-row.entry.directory ? Icons.folder : Icons.file;colorize:root.text-color;}
+     name-cell:=Text{x:26px;y:0px;width:root.size-start - 30px;height:28px;text:visible-row.entry.name+(visible-row.entry.link ? " ↗" : "");overflow:elide;vertical-alignment:center;color:root.text-color;}
+     Text{x:root.size-start + 4px;y:0px;width:size-handle.extent - 8px;height:28px;text:visible-row.entry.size;overflow:elide;vertical-alignment:center;color:root.text-color;}
+     time-cell:=Text{x:root.modified-start + 4px;y:0px;width:modified-handle.extent - 8px;height:28px;text:visible-row.entry.modified;overflow:elide;vertical-alignment:center;color:root.text-color;}
+     Text{x:root.permissions-start + 4px;y:0px;width:parent.width - root.permissions-start - 8px;height:28px;text:visible-row.entry.permissions;overflow:elide;vertical-alignment:center;color:root.text-color;}
+     touch:=TouchArea{enabled:root.actions-enabled&&!root.busy;
+      property<bool> same-row: self.press-path==visible-row.entry.path && self.press-token==visible-row.entry.token;
+      property<bool> drag-held;property<bool> drag-suppressed;
+      property<string> press-path;property<string> press-token;property<bool> press-left;property<bool> press-right;property<bool> ctrl;property<bool> shift;property<bool> completed;property<bool> double-allowed;property<string> completed-path;property<string> completed-token;
+      pointer-event(e)=>{
+       if e.kind==PointerEventKind.move {
+        if !self.pressed && self.mouse-x >= name-cell.x && self.mouse-x < name-cell.x + name-cell.width && name-cell.preferred-width > name-cell.width {
+         hint.offer(visible-row.index + 1, name-cell.text, name-cell.absolute-position.x, name-cell.absolute-position.y, name-cell.height);
+        } else if !self.pressed && self.mouse-x >= time-cell.x && self.mouse-x < time-cell.x + time-cell.width && time-cell.preferred-width > time-cell.width {
+         hint.offer(visible-row.index + 1, time-cell.text, time-cell.absolute-position.x, time-cell.absolute-position.y, time-cell.height);
+        } else { hint.clear(); }
+       }
+       if e.kind==PointerEventKind.down {
+        self.on-name = e.button==PointerEventButton.left && !e.modifiers.control && !e.modifiers.meta && !e.modifiers.shift && !e.modifiers.alt
+          && self.mouse-x >= name-cell.x && self.mouse-x < name-cell.x + name-cell.width;
+        self.was-selected = visible-row.entry.selected && root.selected-count == 1;
+        if !self.on-name { root.reset-name-click(); }
+       }
+       if e.kind==PointerEventKind.down{hint.clear();self.press-path=visible-row.entry.path;self.press-token=visible-row.entry.token;self.ctrl=e.modifiers.control||e.modifiers.meta;self.shift=e.modifiers.shift;self.press-left=e.button==PointerEventButton.left;self.press-right=e.button==PointerEventButton.right;self.double-allowed=self.completed&&self.completed-path==visible-row.entry.path&&self.completed-token==visible-row.entry.token&&!self.ctrl&&!self.shift&&!e.modifiers.alt;self.completed=false;self.drag-suppressed=false;root.blur-terminal();if self.press-left&&!self.ctrl&&!self.shift&&!e.modifiers.alt{root.focus-list();self.drag-held=root.drag-begin(self.press-path,self.press-token,(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}else{root.drag-cancel();self.drag-held=false;}}
+       if e.kind==PointerEventKind.up&&e.button==PointerEventButton.left&&self.drag-held{self.drag-suppressed=root.drag-end((self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px)||self.drag-suppressed;self.drag-held=false;if self.drag-suppressed{self.double-allowed=false;self.completed=false;}}
+       // Slint delivers clicked and double-clicked before the release callback.
+       // Only arm rename once the drag and double-click decisions are final.
+       if e.kind==PointerEventKind.up && e.button==PointerEventButton.left {
+        if self.on-name && self.completed && self.same-row && !self.drag-suppressed {
+            root.name-click(self.press-path,self.press-token,self.was-selected);
+        } else { root.reset-name-click(); }
+        self.on-name = false;
+       }
+       if e.kind==PointerEventKind.up&&e.button==PointerEventButton.right&&self.press-right&&self.same-row{root.focus-list();root.context(self.press-path,self.press-token,(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);self.press-right=false;}
+       if e.kind==PointerEventKind.cancel{root.reset-name-click();self.on-name=false;if self.drag-held{root.drag-cancel();}self.drag-held=false;self.drag-suppressed=true;self.completed=false;self.double-allowed=false;self.press-left=false;self.press-right=false;}
+      }
+      changed has-hover => { if !self.has-hover { hint.leave(visible-row.index + 1); } }
+      moved => {
+       if self.drag-held&&self.pressed{self.drag-suppressed=root.drag-motion((self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px)||self.drag-suppressed;}
+      }
+      property<bool> on-name;
+      property<bool> was-selected;
+      clicked=>{if self.press-left&&self.same-row&&!self.drag-suppressed{root.focus-list();if !self.drag-held{root.select(self.press-path,self.press-token,self.ctrl,self.shift);}self.completed=true;self.completed-path=self.press-path;self.completed-token=self.press-token;}}
+      double-clicked=>{self.on-name=false;if self.double-allowed&&self.press-left&&self.same-row&&!self.drag-suppressed{root.focus-list();root.row-action(self.press-path,self.press-token,true);}}
+     }
+    }
+    Rectangle{x:0px;y:scroll.content-y+root.rows.length*28px;width:scroll.content-width;height:max(0px,scroll.content-height - (24px+root.rows.length*28px+root.bar-height));
+     TouchArea{property<string> press-token;property<bool> press-left;enabled:root.actions-enabled&&!root.busy;pointer-event(e)=>{if e.kind==PointerEventKind.down{self.press-token=root.token;self.press-left=e.button==PointerEventButton.left;root.blur-terminal();}if e.kind==PointerEventKind.cancel{self.press-left=false;}if e.kind==PointerEventKind.up&&e.button==PointerEventButton.right{root.focus-list();root.context("",self.press-token,(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);}}clicked=>{if self.press-left&&self.press-token==root.token{root.focus-list();root.clear-selection();}}}
+    }
+    }
+    Rectangle{x:0px;y:0px - scroll.content-y;height:24px;width:scroll.content-width;background:root.surface.with-alpha(1);
+     Text{x:4px;y:0px;width:root.size-start - 8px;height:24px;overflow:elide;text:root.english ? "Name" : "名称";color:root.text-color.with-alpha(0.7);vertical-alignment:center;}
+     Text{x:root.size-start + 4px;y:0px;width:size-handle.extent - 8px;height:24px;overflow:elide;text:root.english ? "Size" : "大小";color:root.text-color.with-alpha(0.7);vertical-alignment:center;}
+     Text{x:root.modified-start + 4px;y:0px;width:modified-handle.extent - 8px;height:24px;overflow:elide;text:root.english ? "Modified" : "修改时间";color:root.text-color.with-alpha(0.7);vertical-alignment:center;}
+     Text{x:root.permissions-start + 4px;y:0px;width:parent.width - root.permissions-start - 8px;height:24px;overflow:elide;text:root.english ? "Permissions" : "权限";color:root.text-color.with-alpha(0.7);vertical-alignment:center;}
+     name-handle := ColumnHandle {
+        x: root.size-start - 4px;
+        accessible-label: root.english ? "Name column width" : "名称列宽";
+        value <=> root.name-width; lower: 120; upper: 480; accent: root.accent;
+        activate => {root.blur-terminal();}
+        reveal(edge) => {root.reveal-divider(edge);}
+     }
+     size-handle := ColumnHandle {
+        x: root.modified-start - 4px;
+        accessible-label: root.english ? "Size column width" : "大小列宽";
+        value <=> root.size-width; lower: 64; upper: 160; accent: root.accent;
+        activate => {root.blur-terminal();}
+        reveal(edge) => {root.reveal-divider(edge);}
+     }
+     modified-handle := ColumnHandle {
+        x: root.permissions-start - 4px;
+        accessible-label: root.english ? "Modified column width" : "修改时间列宽";
+        value <=> root.modified-width; lower: 112; upper: 240; accent: root.accent;
+        activate => {root.blur-terminal();}
+        reveal(edge) => {root.reveal-divider(edge);}
+     }
+    }
+   }
+  }
+  Rectangle{visible:root.job-visible;vertical-stretch:0;border-width:1px;border-color:root.accent.with-alpha(0.25);border-radius:5px;background:root.surface;
+   VerticalBox{padding:6px;spacing:root.compact?2px:4px;
+    HorizontalBox{padding:0px;spacing:6px;
+     title:=Rectangle {
+      min-width:0px;horizontal-stretch:1;preferred-height:job-label.preferred-height;
+      job-label:=Text{width:parent.width;height:parent.height;text:root.job-name;color:root.text-color;overflow:elide;font-weight:600;}
+      TouchArea {
+       changed has-hover => {
+        if self.has-hover && job-label.preferred-width > job-label.width {
+         hint.offer(0, job-label.text, title.absolute-position.x, title.absolute-position.y, title.height);
+        } else { hint.leave(0); }
+       }
+      }
+     }
+     Text{text:root.job-readout;color:root.text-color;font-size:11px;vertical-alignment:center;horizontal-alignment:right;}
+    }
+    track:=ProgressTrack{ratio:root.job-progress;accent:root.accent;}
+    Text{text:root.job-state;color:root.text-color;wrap:word-wrap;font-size:11px;}Text{text:root.job-totals;color:root.text-color;wrap:word-wrap;font-size:11px;}Text{text:root.job-counts;color:root.text-color;wrap:word-wrap;font-size:11px;}
+    notice:=TransferNotice {
+        message: root.job-error;
+        job: root.job-id;
+        text-color: root.text-color;
+        accent: root.accent;
+        enabled: root.actions-enabled && root.job-visible;
+        blur => { root.blur-terminal(); }
+    }
+    HorizontalBox{height:root.job-enabled?28px:0px;visible:root.job-enabled;padding:0px;spacing:4px;
+     overwrite:=TransferAction{visible:root.job-waiting;width:root.job-waiting?86px:0px;text:root.english?"Overwrite":"覆盖";job:root.job-id;conflict:root.job-conflict;enabled:root.job-enabled&&root.actions-enabled;surface:root.surface;text-color:root.text-color;accent:root.accent;blur=>{root.blur-terminal();}run(id,c)=>{root.job-action(id,c,1);}}
+     skip:=TransferAction{visible:root.job-waiting;width:root.job-waiting?72px:0px;text:root.english?"Skip":"跳过";job:root.job-id;conflict:root.job-conflict;enabled:root.job-enabled&&root.actions-enabled;surface:root.surface;text-color:root.text-color;accent:root.accent;blur=>{root.blur-terminal();}run(id,c)=>{root.job-action(id,c,2);}}
+     Rectangle{horizontal-stretch:1;}
+     cancel-task:=TransferAction{width:72px;text:root.english?"Cancel":"取消";job:root.job-id;conflict:root.job-conflict;enabled:root.job-enabled&&root.actions-enabled;surface:root.surface;text-color:root.text-color;accent:root.accent;blur=>{root.blur-terminal();}run(id,c)=>{root.job-action(id,c,0);}}
+    }
+   }
+  }
+  Text{text:root.local-hover ? (root.english ? "Drop to upload to " : "松开以上传到 ")+root.directory : root.drag-feedback!=""?root.drag-feedback:(root.english ? "Selected: "+root.selected-count : "已选择："+root.selected-count);overflow:elide; font-size:11px;color:root.text-color.with-alpha(0.7);}
+  if !root.busy&&root.rows.length==0&&root.error=="":Text{text:root.english ? "Empty directory" : "空目录";color:root.text-color.with-alpha(0.7);}
+ }
+ if root.local-hover: Rectangle {x:0px;y:0px;width:parent.width;height:parent.height;background:root.accent.with-alpha(0.09);border-width:2px;border-color:root.accent;}
+ hint:=FileHint {
+  width:parent.width; height:parent.height;
+  enabled:root.actions-enabled && !root.busy && !root.local-hover && !root.drag-held && !root.drag-active;
+  surface:root.surface;foreground:root.text-color;accent:root.accent;
+ }
+}
+

@@ -1,0 +1,26 @@
+import {VerticalBox, HorizontalBox, CheckBox, Button} from "std-widgets.slint";
+export component StartupSettings inherits VerticalBox {
+    in property<bool> english;in property<bool> locked;in property<bool> busy;in property<bool> saving;
+    in property<bool> confirmed;in property<bool> enabled;in property<bool> writable;
+    in property<string> error;in property<color> text-color;in property<color> error-color;
+    callback change(bool);callback retry();
+    out property<float> toggle-x:(toggle.absolute-position.x+toggle.width/2)/1px;out property<float> toggle-y:(toggle.absolute-position.y+toggle.height/2)/1px;
+    out property<float> retry-x:(refresh.absolute-position.x+refresh.width/2)/1px;out property<float> retry-y:(refresh.absolute-position.y+refresh.height/2)/1px;
+    out property<bool> displayed-enabled:toggle.checked;
+    out property<bool> toggle-enabled:toggle.enabled;
+    out property<bool> retry-enabled:refresh.enabled;
+    out property<bool> toggle-focused:toggle.has-focus;
+    out property<bool> retry-focused:refresh.has-focus;
+    public function refresh(){toggle.checked=root.enabled;}
+    public function focus-retry(){refresh.focus();}
+    spacing:16px;padding:0px;
+    HorizontalBox{Text{text:root.english?"Launch at login":"开机自启";color:root.text-color;horizontal-stretch:1;vertical-alignment:center;}
+        toggle:=CheckBox{text:"";accessible-label:root.english?"Launch at login":"开机自启";checked:root.enabled;enabled:!root.locked&&!root.busy&&root.confirmed&&root.writable;toggled=>{root.change(self.checked);}}
+    }
+    Text{text:root.english?"Start when the current Windows user signs in, using the last normal or lightweight mode. Disabled by default.":"当前 Windows 用户登录后启动；沿用上次普通或轻量模式，默认关闭。";color:root.text-color;wrap:word-wrap;}
+    if !root.writable:Text{text:root.english?"This native preview only reads the existing FsTTY startup registration. Changing startup registration becomes available with the production entry migration.":"原生预览仅读取现有 FsTTY 的 Windows 启动登记；修改启动登记随正式入口迁移启用。";color:root.text-color;wrap:word-wrap;}
+    if !root.confirmed&&!root.busy:Text{text:root.english?"System state is unconfirmed. Read it again to continue.":"暂时无法确认系统状态，请重新读取。";color:root.text-color;wrap:word-wrap;}
+    if root.busy:Text{text:root.saving?(root.english?"Saving…":"正在保存…"):(root.english?"Reading startup status…":"正在读取启动状态…");color:root.text-color;}
+    if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+    refresh:=Button{text:root.english?"Read again":"重新读取";enabled:!root.locked&&!root.busy;clicked=>{root.retry();}}
+}

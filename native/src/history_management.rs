@@ -77,7 +77,11 @@ impl Ui {
         }
     }
     pub fn begin(&self, ui: &NativeWindow, a: i32) {
-        if !ui.get_settings_open()
+        if (ui.get_policy_open()
+            || (ui.get_config_open() || ui.get_agent_open() || ui.get_agent_writing()))
+            || ui.get_about_history_open()
+            || ui.get_credentials_open()
+            || !ui.get_settings_open()
             || ui.get_light_blocking()
             || ui.get_recording_action() >= 0
             || self.controller.status().busy

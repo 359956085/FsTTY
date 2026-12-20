@@ -1,5 +1,6 @@
 //! UI-independent contracts shared by the native desktop and existing service adapters.
 pub mod appearance;
+pub mod file_tasks;
 pub mod font_input;
 pub mod history;
 pub mod history_management;
@@ -10,6 +11,7 @@ pub mod remote_browser;
 pub mod remote_shell;
 pub mod settings_service;
 pub mod shortcuts;
+pub mod upload_picker;
 pub mod window_preferences;
 
 use std::{future::Future, io, sync::Arc};
@@ -156,7 +158,30 @@ pub mod committed;
 pub mod session_editor;
 
 pub mod desktop_actions;
+pub mod download;
 
 pub mod workspace_actions;
 
 pub mod workspace_state;
+
+pub mod permission_editor;
+
+pub mod device_panel;
+
+pub mod general_settings;
+
+pub mod credential_management;
+
+pub mod about;
+
+pub mod startup;
+
+pub mod mcp_permissions;
+
+pub mod policy_editor;
+pub mod policy_files;
+
+pub mod mcp_transport;
+
+pub mod agent_setup;
+pub mod file_edit;

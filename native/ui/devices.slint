@@ -1,0 +1,56 @@
+import {VerticalBox,HorizontalBox} from "std-widgets.slint";
+import {ProgressTrack} from "progress-track.slint";
+import {Icons} from "icons.slint";
+export struct MetricSegment{x1:float,y1:float,x2:float,y2:float,dot:bool}
+component Sparkline inherits Rectangle{
+ in property<[MetricSegment]> segments;in property<color> accent;
+ for s in root.segments:Rectangle{width:root.width;height:root.height;
+  if s.dot:Rectangle{x:s.x1*parent.width - 1.5px;y:s.y1*parent.height - 1.5px;width:3px;height:3px;border-radius:1.5px;background:root.accent;}
+  if !s.dot:Path{width:parent.width;height:parent.height;viewbox-width:120;viewbox-height:24;stroke:root.accent;stroke-width:1px;fill:transparent;MoveTo{x:s.x1*120;y:s.y1*24;}LineTo{x:s.x2*120;y:s.y2*24;}}
+ }
+}
+component MetricRow inherits Rectangle{
+ in property<string> label;in property<image> icon;in property<string> value;in property<string> detail;in property<color> text-color;in property<color> accent;in property<bool> chart;in property<float> ratio;in property<[MetricSegment]> segments;
+ height:30px;vertical-stretch:0;
+ HorizontalBox{padding:0px;spacing:6px;
+  Image{width:18px;height:18px;source:root.icon;colorize:root.text-color;vertical-stretch:0;}
+  Text{width:56px;height:30px;vertical-alignment:center;text:root.label;color:root.text-color;font-size:12px;}
+  Rectangle{horizontal-stretch:1;min-width:24px;height:24px;
+   if root.chart:Sparkline{width:parent.width;height:parent.height;segments:root.segments;accent:root.accent;}
+   if !root.chart:ProgressTrack{y:10px;width:parent.width;border-radius:2px;ratio:root.ratio;accent:root.accent;}
+  }
+  Text{width:34px;height:30px;vertical-alignment:center;horizontal-alignment:right;text:root.value;color:root.text-color;font-size:11px;}
+  Text{width:90px;height:30px;vertical-alignment:center;horizontal-alignment:right;text:root.detail;color:root.text-color;font-size:11px;overflow:elide;}
+ }
+}
+export component DevicePanel inherits Rectangle{
+ in property<bool> english;in property<bool> available;in property<bool> loading;in property<color> surface;in property<color> text-color;in property<color> accent;
+ in property<string> cpu;in property<string> cores;in property<string> memory;in property<string> memory-capacity;in property<string> disk;in property<string> disk-capacity;in property<float> disk-ratio;in property<string> upload;in property<string> download;in property<string> os;in property<[MetricSegment]> cpu-plot;in property<[MetricSegment]> memory-plot;
+ out property<bool> os-tip-visible: root.available && os-hover.has-hover && os-label.preferred-width > os-area.width;
+ out property<length> os-x: os-area.absolute-position.x + os-area.width / 2;
+ out property<length> os-y: os-area.absolute-position.y + os-area.height / 2;
+ background:root.surface;height:self.preferred-height;vertical-stretch:0;
+ VerticalBox{padding:8px;spacing:6px;
+  Text{height:24px;vertical-alignment:center;text:root.english?"Device status":"设备状态";color:root.text-color;font-weight:600;}
+  if !root.available:Text{text:root.loading?(root.english?"Loading…":"正在读取…"):(root.english?"Device information unavailable":"设备信息暂不可用");color:root.text-color;wrap:word-wrap;}
+  VerticalBox{visible:root.available;height:root.available ? self.preferred-height : 0px;padding:0px;spacing:4px;
+   MetricRow{label:"CPU";icon:Icons.cpu;value:root.cpu;detail:root.cores;chart:true;segments:root.cpu-plot;text-color:root.text-color;accent:root.accent;}
+   MetricRow{label:root.english?"Memory":"内存";icon:Icons.memory;value:root.memory;detail:root.memory-capacity;chart:true;segments:root.memory-plot;text-color:root.text-color;accent:root.accent;}
+   MetricRow{label:root.english?"Disk":"硬盘";icon:Icons.disk;value:root.disk;detail:root.disk-capacity;ratio:root.disk-ratio;text-color:root.text-color;accent:root.accent;}
+   HorizontalBox{height:36px;spacing:6px;Image{width:18px;height:18px;source:Icons.network;colorize:root.text-color;}Text{width:56px;text:root.english?"Network":"网络";color:root.text-color;font-size:12px;vertical-alignment:center;}Text{text:"↑ "+root.upload+"   ↓ "+root.download;color:root.text-color;font-size:11px;wrap:word-wrap;vertical-alignment:center;}}
+   HorizontalBox{height:30px;spacing:6px;Image{width:18px;height:18px;source:Icons.monitor;colorize:root.text-color;}Text{width:56px;text:root.english?"OS":"操作系统";color:root.text-color;font-size:12px;vertical-alignment:center;}
+    os-area:=Rectangle{horizontal-stretch:1;min-width:0px;
+     os-label:=Text{width:parent.width;height:parent.height;text:root.os;color:root.text-color;font-size:11px;vertical-alignment:center;overflow:elide;accessible-label:root.os;}
+     os-hover:=TouchArea{}
+    }
+   }
+  }
+ }
+ // Keep the hint inside the panel and out of the pointer path.
+ if root.os-tip-visible:Rectangle{
+  x:8px;width:root.width - 16px;
+  height:os-full.preferred-height + 16px;y:root.height - 42px - self.height;
+  background:root.surface;border-color:root.accent.with-alpha(0.6);border-width:1px;border-radius:4px;
+  os-full:=Text{x:8px;y:8px;width:parent.width - 16px;text:root.os;wrap:word-wrap;font-size:12px;color:root.text-color;}
+ }
+}

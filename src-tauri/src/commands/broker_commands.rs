@@ -1,52 +1,16 @@
+pub use crate::services::credential_management::ServiceStatus as CredentialServiceStatus;
 use crate::{
     models::{AppError, SessionProfile},
     services::AppState,
 };
-use serde::Serialize;
 use tauri::State;
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CredentialServiceStatus {
-    required: bool,
-    available: bool,
-    message: Option<String>,
-}
-
 #[tauri::command]
 pub async fn get_credential_service_status() -> CredentialServiceStatus {
-    #[cfg(windows)]
-    {
-        let result = fstty_broker::windows::request(&fstty_broker::protocol::Request::Status).await;
-        CredentialServiceStatus {
-            required: true,
-            available: result.is_ok(),
-            message: result.err(),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        CredentialServiceStatus {
-            required: false,
-            available: true,
-            message: None,
-        }
-    }
+    crate::services::credential_management::status().await
 }
-
 #[tauri::command]
 pub async fn repair_credential_service() -> Result<(), AppError> {
-    #[cfg(windows)]
-    {
-        tokio::task::spawn_blocking(fstty_broker::windows::repair)
-            .await
-            .map_err(|_| AppError::Credential("无法启动服务修复窗口".into()))?
-            .map_err(AppError::Credential)
-    }
-    #[cfg(not(windows))]
-    {
-        Err(AppError::Validation("仅 Windows 支持凭据服务修复".into()))
-    }
+    crate::services::credential_management::repair().await
 }
 
 #[tauri::command]

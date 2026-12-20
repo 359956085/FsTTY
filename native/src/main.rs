@@ -1,4 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod about;
+mod about_probe;
+mod agent_setup;
+mod agent_setup_probe;
 mod appearance;
 mod application_input;
 mod application_probe;
@@ -6,8 +10,16 @@ mod application_probe;
 mod budget_probe;
 mod catalogue;
 mod catalogue_probe;
+mod credentials;
+mod credentials_probe;
+mod devices;
 mod editor_probe;
+mod file_navigation_probe;
+mod files;
+#[cfg(feature = "sdk-next")]
+mod files_probe;
 mod form_probe;
+mod general_settings;
 mod group_probe;
 mod history;
 mod history_management;
@@ -21,8 +33,14 @@ mod lifecycle_probe;
 mod management_probe;
 #[cfg(feature = "sdk-next")]
 mod manual_shell_probe;
+mod mcp_permissions;
+mod mcp_permissions_probe;
+mod mcp_transport;
+mod mcp_transport_probe;
 mod menu_probe;
 mod pane_model;
+mod policy_editor;
+mod policy_editor_probe;
 mod preferences;
 mod remote_shell;
 mod runtime;
@@ -38,6 +56,8 @@ mod soak_probe;
 mod ssh_light_probe;
 #[cfg(feature = "sdk-next")]
 mod ssh_probe;
+mod startup;
+mod startup_probe;
 mod tab_strip_probe;
 mod window_preferences;
 mod workspace_menu;
@@ -277,6 +297,8 @@ struct WindowChecks {
     soak: Option<soak_probe::Probe>,
     #[cfg(feature = "sdk-next")]
     ssh: Option<ssh_probe::Probe>,
+    #[cfg(feature = "sdk-next")]
+    files: Option<files_probe::Probe>,
     workspace_state: Option<workspace_probe::Probe>,
     tab_strip: Option<tab_strip_probe::Probe>,
     management: Option<management_probe::Probe>,
@@ -284,6 +306,14 @@ struct WindowChecks {
     lightweight: Option<Rc<dyn lifecycle_probe::Observer>>,
     duration: Option<Duration>,
     appearance: Option<AppearanceProbe>,
+    about: Option<about_probe::Probe>,
+    startup: Option<startup_probe::Probe>,
+    mcp: Option<mcp_permissions_probe::Probe>,
+    policy: Option<policy_editor_probe::Probe>,
+    transport: Option<mcp_transport_probe::Probe>,
+    agent: Option<agent_setup_probe::Probe>,
+    navigation: Option<file_navigation_probe::Probe>,
+    credentials: Option<credentials_probe::Probe>,
     settings: Option<settings_probe::Probe>,
     catalogue: Option<catalogue_probe::Probe>,
     editor: Option<editor_probe::Probe>,
@@ -310,6 +340,8 @@ fn show_window(
         soak,
         #[cfg(feature = "sdk-next")]
         ssh,
+        #[cfg(feature = "sdk-next")]
+        files,
         workspace_state: layout_probe,
         tab_strip,
         management,
@@ -317,6 +349,14 @@ fn show_window(
         lightweight,
         duration: test_duration,
         appearance: probe,
+        about: about_probe,
+        startup: startup_probe,
+        mcp: mcp_probe,
+        policy: policy_probe,
+        transport: transport_probe,
+        agent: agent_probe,
+        navigation: navigation_probe,
+        credentials: credential_probe,
         settings: settings_probe,
         catalogue: catalogue_probe,
         editor: editor_probe,
@@ -341,12 +381,34 @@ fn show_window(
             });
         }
     });
-    let settings_ui = preferences::Ui::new(
+    let credentials_ui = credentials::Ui::new(&ui, choices.clone());
+    let general_ui = general_settings::Ui::new(
         &ui,
-        appearance.clone(),
-        shortcuts.clone(),
-        appearance.language.clone(),
+        choices.general.clone(),
+        workspace.clone(),
+        choices.desktop.clone(),
     );
+    let transport_ui =
+        mcp_transport::Ui::new(&ui, choices.mcp_transport.clone(), choices.desktop.clone());
+    let agent_ui = agent_setup::Ui::new(
+        &ui,
+        choices.agent_setup.clone(),
+        choices.mcp_transport.clone(),
+        transport_ui.clone(),
+        choices.desktop.clone(),
+    );
+    let mcp_ui = mcp_permissions::Ui::new(&ui, choices.mcp_permissions.clone());
+    let policy_ui = policy_editor::Ui::new(
+        &ui,
+        choices.mcp_permissions.clone(),
+        choices.policy_files.clone(),
+        choices.desktop.clone(),
+    );
+    let startup_ui = startup::Ui::new(&ui, choices.startup.clone());
+    let about_ui = about::Ui::new(&ui, choices.general.clone(), choices.desktop.clone());
+    let language = choices.general.status().value.language;
+    let settings_ui =
+        preferences::Ui::new(&ui, appearance.clone(), shortcuts.clone(), language.clone());
     let tabs = Rc::new(RefCell::new(Vec::<TabView>::new()));
     let models = Rc::new(VecModel::<TerminalPane>::default());
     ui.set_panes(models.clone().into());
@@ -371,7 +433,7 @@ fn show_window(
     let list_ui = catalogue::Ui::new(
         &ui,
         choices.clone(),
-        appearance.language == fstty_core::models::Language::EnUs,
+        language == fstty_core::models::Language::EnUs,
         launch,
         Rc::new(move || {
             for tab in blur_tabs.borrow().iter() {
@@ -433,6 +495,15 @@ fn show_window(
             }
         });
     }
+    let files_ui = files::Ui::new(
+        &ui,
+        choices.files.clone(),
+        workspace.clone(),
+        tabs.clone(),
+        choices.desktop.clone(),
+    );
+    let _drop_site = files::local_drop::attach(&ui, files_ui.clone());
+    let mut device_ui = devices::Ui::new(choices.devices.clone(), workspace.clone(), tabs.clone());
     let shell_ui = shell_integration::Ui::new(&ui, workspace.clone(), tabs.clone());
     let manager_ui = history_management::Ui::new(
         &ui,
@@ -466,9 +537,45 @@ fn show_window(
         let menu = work_menu.clone();
         let history = history_ui.clone();
         let terminal_list = list_ui.clone();
+        let files = files_ui.clone();
         let application_input = application_input.clone();
+        let credentials = credentials_ui.clone();
+        let about = about_ui.clone();
+        let policy = policy_ui.clone();
+        let transport = transport_ui.clone();
+        let agent = agent_ui.clone();
         let save = appearance.controller.clone();
         Rc::new(move |ui, code, m, repeat, composing| {
+            if agent.key(ui, code, m, repeat, composing) {
+                return true;
+            }
+            if ui.get_agent_open() {
+                return false;
+            }
+            if transport.key(ui, code, m, repeat, composing) {
+                return true;
+            }
+            if ui.get_config_open() {
+                return false;
+            }
+            if policy.key(ui, code, m, repeat, composing) {
+                return true;
+            }
+            if ui.get_policy_open() {
+                return false;
+            }
+            if about.key(ui, code, m, repeat, composing) {
+                return true;
+            }
+            if ui.get_about_history_open() {
+                return false;
+            }
+            if credentials.key(ui, code, m, repeat, composing) {
+                return true;
+            }
+            if ui.get_file_edit_open() || ui.get_upload_open() || ui.get_permission_open() {
+                return files.key(ui, code, m, repeat, composing);
+            }
             if shell.key(ui, code, m, repeat, composing) {
                 return true;
             }
@@ -515,6 +622,9 @@ fn show_window(
             if application_input.key(ui, code, m, repeat, composing, focused) {
                 return true;
             }
+            if files.key(ui, code, m, repeat, composing) {
+                return true;
+            }
             if let Some(step) =
                 fstty_core::font_input::key_step(&prefs.status().value, code, m, focused, composing)
             {
@@ -528,9 +638,13 @@ fn show_window(
     };
     let desktop_operations = choices.desktop.clone();
     let session_operations = choices.sessions.clone();
+    let credential_operations = choices.credentials.clone();
     let mode = lifecycle.clone();
     ui.window().on_close_requested(move || {
-        if session_operations.status().busy || desktop_operations.status().busy {
+        if session_operations.status().busy
+            || desktop_operations.status().busy
+            || credential_operations.status().busy
+        {
             slint::CloseRequestResponse::KeepWindowShown
         } else if let Some(mode) = &mode {
             mode.exit();
@@ -566,6 +680,7 @@ fn show_window(
                         editor.cancel(&ui, false);
                         menu.cancel(&ui, false);
                         shell.cancel(&ui, false);
+                        ui.invoke_files_drag_cancel();
                     }
                 }
             }
@@ -767,6 +882,8 @@ fn show_window(
     let mut previous = None;
     let mut settings_was_open = false;
     let close_settings = settings_ui.clone();
+    let close_general = general_ui.clone();
+    let close_transport = transport_ui.clone();
     let mut previous_appearance: Option<(fstty_core::appearance::Appearance, bool)> = None;
     let mut appearance_settled: Option<std::time::Instant> = None;
     let probe_choices = choices.clone();
@@ -785,6 +902,47 @@ fn show_window(
         let mut fit_elapsed = Duration::ZERO;
         #[cfg(feature = "sdk-next")]
         let mut refresh_elapsed = Duration::ZERO;
+        general_ui.sync(&ui);
+        startup_ui.sync(&ui);
+        mcp_ui.sync(&ui);
+        transport_ui.sync(&ui);
+        agent_ui.sync(&ui);
+        if let Some(probe) = &navigation_probe {
+            probe.tick(&ui, &keyboard);
+        }
+        if navigation_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        if let Some(probe) = &agent_probe {
+            probe.tick(&ui, &keyboard);
+        }
+        if agent_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        if let Some(probe) = &transport_probe {
+            probe.tick(&ui, &keyboard);
+        }
+        if transport_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        policy_ui.sync(&ui);
+        if let Some(probe) = &policy_probe {
+            probe.tick(&ui, &keyboard);
+        }
+        if let Some(probe) = &mcp_probe {
+            probe.tick(&ui);
+        }
+        if let Some(probe) = &startup_probe {
+            probe.tick(&ui);
+        }
+        credentials_ui.sync(&ui);
+        about_ui.sync(&ui);
+        if let Some(probe) = &about_probe {
+            probe.tick(&ui, &keyboard);
+        }
+        if let Some(probe) = &credential_probe {
+            probe.tick(&ui, &keyboard);
+        }
         if let Some(mode) = &lifecycle_ui {
             mode.sync(&ui);
         }
@@ -983,7 +1141,8 @@ fn show_window(
                         text,
                     }) if Some(generation) == tab.terminal.generation()
                         && epoch == view.view_epoch()
-                        && view.is_focused() =>
+                        && view.is_focused()
+                        && live_workspace.remote_clipboard_allowed() =>
                     {
                         view.copy_text(text);
                     }
@@ -1092,6 +1251,12 @@ fn show_window(
             trace.workspace_finished(fit_elapsed, refresh_elapsed);
         }
         shell_ui.sync(&ui);
+        files_ui.sync(&ui);
+        device_ui.sync(&ui);
+        #[cfg(feature = "sdk-next")]
+        if let Some(p) = &files {
+            p.tick(&ui, &files_ui, &views, &keyboard);
+        }
         #[cfg(feature = "sdk-next")]
         if let Some(trace) = frame_trace.as_mut() {
             trace.checkpoint();
@@ -1136,6 +1301,21 @@ fn show_window(
         #[cfg(feature = "sdk-next")]
         if let Some(p) = &manual_shell {
             p.tick(&ui, &keyboard, &live_workspace);
+        }
+        if policy_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        if mcp_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        if startup_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        if about_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
+        }
+        if credential_probe.as_ref().is_some_and(|p| p.finished()) {
+            let _ = slint::quit_event_loop();
         }
         if application_probe.as_ref().is_some_and(|p| p.finished()) {
             let _ = slint::quit_event_loop();
@@ -1210,11 +1390,14 @@ fn show_window(
     let result = ui.run();
     choices.layout.finish(&ui, &workspace);
     choices.window.finish(&ui);
+    close_general.commit_before_close(&ui);
+    close_transport.commit_before_close(&ui);
     if ui.get_settings_open() {
         ui.invoke_size_commit(ui.get_settings_size_text());
     }
     close_settings.cancel(&ui, false);
     choices.history.controller.close();
+    choices.devices.pause();
     timer.stop();
     // The timer owns the tab views. Release it before returning to lightweight mode.
     drop(timer);
@@ -1300,7 +1483,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map(|pair| PathBuf::from(&pair[1]))
         .ok_or("--data-dir must name an isolated acceptance directory")?;
     if args.iter().any(|argument| {
-        argument == "--smoke-tabs-en"
+        argument == "--smoke-file-lightweight-en"
+            || argument == "--smoke-file-drop-en"
+            || argument == "--smoke-file-drag-en"
+            || argument == "--smoke-file-drag-controlled-en"
+            || argument == "--smoke-file-move-en"
+            || argument == "--smoke-file-delete-en"
+            || argument == "--smoke-file-edit-en"
+            || argument == "--smoke-file-navigation-en"
+            || argument == "--smoke-agent-setup-en"
+            || argument == "--smoke-mcp-transport-en"
+            || argument == "--smoke-policy-editor-en"
+            || argument == "--smoke-mcp-permissions-en"
+            || argument == "--smoke-startup-en"
+            || argument == "--smoke-about-en"
+            || argument == "--smoke-credentials-en"
+            || argument == "--smoke-tabs-en"
             || argument == "--smoke-settings-en"
             || argument == "--smoke-list-en"
             || argument == "--smoke-editor-en"
@@ -1316,6 +1514,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             || argument == "--smoke-workspace-load-en"
             || argument == "--smoke-shell-manual-en"
             || argument == "--smoke-budget-en"
+            || argument == "--smoke-files-ssh-en"
+            || argument == "--smoke-files-upload-en"
+            || argument == "--smoke-files-download-en"
+            || argument == "--smoke-files-permissions-en"
+            || argument == "--smoke-files-device-en"
             || argument == "--smoke-ssh-en"
             || argument == "--smoke-ssh-lightweight-en"
     }) {
@@ -1324,6 +1527,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let executor = tokio::runtime::Runtime::new()?;
     let host = NativeHost::new(directory)?;
+    if let Err(error) = executor.block_on(host.start_mcp_http()) {
+        eprintln!("MCP HTTP startup failed: {error}");
+    }
     let settings = host.settings()?;
     let workspace = Workspace::new(
         Arc::new(host.clone()),
@@ -1335,7 +1541,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         settings.shortcuts.clone(),
         executor.handle().clone(),
     );
-    let choices = catalogue::Runtime::new(
+    let mut choices = catalogue::Runtime::new_with_credentials(
         &host,
         if args.iter().any(|a| a.starts_with("--smoke-")) {
             Vec::new()
@@ -1349,6 +1555,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .any(|a| a == "--smoke-form" || a == "--smoke-form-en")
         {
             Some(form_probe::fixture())
+        } else if args
+            .iter()
+            .any(|a| a == "--smoke-policy-editor" || a == "--smoke-policy-editor-en")
+        {
+            Some(policy_editor_probe::platform())
         } else if args.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -1364,10 +1575,50 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .any(|a| a == "--smoke-management" || a == "--smoke-management-en")
         {
             Some(management_probe::fixture())
+        } else if args
+            .iter()
+            .any(|a| a == "--smoke-settings" || a == "--smoke-settings-en")
+        {
+            Some(settings_probe::platform())
+        } else if args
+            .iter()
+            .any(|a| a == "--smoke-about" || a == "--smoke-about-en")
+        {
+            Some(about_probe::platform())
         } else {
             None
         },
+        args.iter()
+            .any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--smoke-credentials"
+                        | "--smoke-credentials-en"
+                        | "--smoke-lightweight"
+                        | "--smoke-lightweight-en"
+                        | "--smoke-workspace-save"
+                        | "--smoke-workspace-save-en"
+                        | "--smoke-workspace-load"
+                        | "--smoke-workspace-load-en"
+                )
+            })
+            .then(credentials_probe::stores),
+        args.iter()
+            .any(|a| a == "--smoke-startup" || a == "--smoke-startup-en")
+            .then(|| startup_probe::platform() as Arc<dyn fstty_core::startup::Platform>),
     )?;
+    if args
+        .iter()
+        .any(|a| a == "--smoke-mcp-transport" || a == "--smoke-mcp-transport-en")
+    {
+        mcp_transport_probe::install(&mut choices, executor.handle().clone());
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-agent-setup" || a == "--smoke-agent-setup-en")
+    {
+        agent_setup_probe::install(&mut choices, executor.handle().clone(), host.agent_prompt());
+    }
     choices
         .layout
         .restore(&workspace, &choices.sessions.status().groups)?;
@@ -1388,7 +1639,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &args,
         )
     };
+    executor.block_on(choices.files.edits.shutdown());
+    executor.block_on(choices.credentials.shutdown());
+    executor.block_on(choices.agent_setup.shutdown());
     executor.block_on(choices.desktop.shutdown());
+    executor.block_on(choices.mcp_transport.shutdown());
     executor.block_on(choices.history.management.shutdown());
     if let Some(error) = choices.history.management.status().error {
         host.report_terminal_error("history management", &error.to_string());
@@ -1404,6 +1659,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let preferences = executor.block_on(appearance.controller.shutdown());
     let shortcut_save = executor.block_on(shortcuts.shutdown());
     let catalogue_save = executor.block_on(choices.prefs.shutdown());
+    let general_save = executor.block_on(choices.general.shutdown());
+    executor.block_on(choices.startup.shutdown());
+    executor.block_on(choices.mcp_permissions.shutdown());
+    executor.block_on(choices.policy_files.shutdown());
     palette_worker.abort();
     executor.block_on(async {
         let _ = palette_worker.await;
@@ -1414,6 +1673,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     preferences?;
     shortcut_save?;
     catalogue_save?;
+    general_save?;
     session_save?;
     Ok(())
 }
@@ -1428,9 +1688,78 @@ fn desktop(
 ) -> Result<(), Box<dyn std::error::Error>> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
+        .with_winit_custom_application_handler(files::local_drop::Handler)
         .select()?;
     if let Err(error) = appearance.register_fonts() {
         host.report_terminal_error("font registration", &error);
+    }
+    if args.iter().any(|a| {
+        (cfg!(feature = "sdk-next")
+            && matches!(
+                a.as_str(),
+                "--smoke-file-drop"
+                    | "--smoke-file-drop-en"
+                    | "--smoke-file-lightweight"
+                    | "--smoke-file-lightweight-en"
+            ))
+            || a == "--smoke-file-drag"
+            || a == "--smoke-file-drag-en"
+            || a == "--smoke-file-drag-controlled"
+            || a == "--smoke-file-drag-controlled-en"
+            || a == "--smoke-file-move"
+            || a == "--smoke-file-move-en"
+            || a == "--smoke-file-delete"
+            || a == "--smoke-file-delete-en"
+            || a == "--smoke-file-edit"
+            || a == "--smoke-file-edit-en"
+            || a == "--smoke-file-navigation"
+            || a == "--smoke-file-navigation-en"
+    }) {
+        return file_navigation_probe::run(executor, host, appearance, shortcuts);
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-agent-setup" || a == "--smoke-agent-setup-en")
+    {
+        return agent_setup_probe::run(executor, host, workspace, choices, appearance, shortcuts);
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-mcp-transport" || a == "--smoke-mcp-transport-en")
+    {
+        return mcp_transport_probe::run(executor, host, workspace, choices, appearance, shortcuts);
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-policy-editor" || a == "--smoke-policy-editor-en")
+    {
+        return policy_editor_probe::run(executor, host, workspace, choices, appearance, shortcuts);
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-mcp-permissions" || a == "--smoke-mcp-permissions-en")
+    {
+        return mcp_permissions_probe::run(
+            executor, host, workspace, choices, appearance, shortcuts,
+        );
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-startup" || a == "--smoke-startup-en")
+    {
+        return startup_probe::run(executor, host, workspace, choices, appearance, shortcuts);
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-about" || a == "--smoke-about-en")
+    {
+        return about_probe::run(executor, host, workspace, choices, appearance, shortcuts);
+    }
+    if args
+        .iter()
+        .any(|a| a == "--smoke-credentials" || a == "--smoke-credentials-en")
+    {
+        return credentials_probe::run(executor, host, workspace, choices, appearance, shortcuts);
     }
     if args
         .iter()
@@ -1516,6 +1845,21 @@ fn desktop(
         .any(|argument| argument == "--smoke-budget" || argument == "--smoke-budget-en")
     {
         return budget_probe::run(executor, host, appearance, shortcuts);
+    }
+    #[cfg(feature = "sdk-next")]
+    if args.iter().any(|a| {
+        a == "--smoke-files-ssh"
+            || a == "--smoke-files-ssh-en"
+            || a == "--smoke-files-upload"
+            || a == "--smoke-files-upload-en"
+            || a == "--smoke-files-download"
+            || a == "--smoke-files-download-en"
+            || a == "--smoke-files-permissions"
+            || a == "--smoke-files-permissions-en"
+            || a == "--smoke-files-device"
+            || a == "--smoke-files-device-en"
+    }) {
+        return files_probe::run(executor, host, appearance, shortcuts);
     }
     #[cfg(feature = "sdk-next")]
     if args

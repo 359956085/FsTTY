@@ -1,0 +1,57 @@
+import {VerticalBox,HorizontalBox,Button,CheckBox,ComboBox,ScrollView} from "std-widgets.slint";
+export struct ReleaseRow {title:string,body:styled-text,heading:bool}
+export component AboutPanel inherits ScrollView{
+ in property<bool> english;in property<bool> locked;in property<bool> busy;in property<bool> opening;in property<bool> copied;in property<bool> auto-update;in property<int> source-index;
+ in property<string> version;in property<string> project;in property<string> email;in property<string> error;in property<color> text-color;in property<color> error-color;
+ callback open-project();callback copy-email();callback history();callback update-auto(bool);callback source(int);
+ public function focus-default(){project-button.focus();}
+ public function focus-history(){history-button.focus();}
+ public function refresh-controls(){auto-control.checked=root.auto-update;source-control.current-index=root.source-index;source-control.current-value=self.sources[root.source-index];}
+ property<[string]> sources:[root.english?"Auto (GitHub first)":"自动（GitHub 优先）","GitHub",root.english?"Official mirror":"官方镜像"];
+ out property<bool> check-enabled:check-button.enabled;
+ out property<bool> displayed-auto:auto-control.checked;out property<int> displayed-source:source-control.current-index;out property<bool> history-focused:history-button.has-focus;
+ content-width:self.visible-width;content-height:body.preferred-height;
+ body:=VerticalBox{width:parent.visible-width;padding:24px;spacing:16px;
+  Text{text:root.english?"About":"关于";color:root.text-color;font-size:22px;font-weight:700;}
+  Text{text:"FsTTY";color:root.text-color;font-size:18px;font-weight:700;}
+  Text{text:(root.english?"Current version: v":"当前版本：v")+root.version;color:root.text-color;}
+  Text{text:root.english?"Project address":"项目地址";color:root.text-color;}
+  project-button:=Button{text:root.project;enabled:!root.locked&&!root.opening;clicked=>{root.open-project();}}
+  Text{text:root.english?"Contact email":"联系邮箱";color:root.text-color;}
+  Button{text:root.email+(root.copied?(root.english?"  (Copied)":"  （已复制）"):(root.english?"  (Copy)":"  （复制）"));enabled:!root.locked&&!root.opening;clicked=>{root.copy-email();}}
+  Text{text:"Slint • slint.dev";color:root.text-color;}
+  Text{text:root.english?"Terminal rendering: slint_term. License notices are retained with the application resources.":"终端渲染：slint_term。许可声明随应用资源保留。";color:root.text-color;wrap:word-wrap;}
+  Text{text:root.english?"Application updates":"应用更新";color:root.text-color;font-weight:700;}
+  check-button:=Button{text:root.english?"Check for updates":"检查更新";enabled:false;}
+  Text{text:root.english?"Update checks and installation are not available in this native preview.":"此原生预览入口尚未启用更新检查与安装。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{Text{text:root.english?"Check for updates automatically":"自动检查更新";color:root.text-color;wrap:word-wrap;horizontal-stretch:1;}auto-control:=CheckBox{text:"";accessible-label:root.english?"Check for updates automatically":"自动检查更新";checked:root.auto-update;enabled:!root.locked&&!root.busy;toggled=>{root.update-auto(self.checked);}}}
+  Text{text:root.english?"Save the startup update preference. Updates still require confirmation before installation.":"保存启动时检查更新的偏好，安装更新仍需确认。";color:root.text-color;wrap:word-wrap;}
+  HorizontalBox{Text{text:root.english?"Update source":"更新来源";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}source-control:=ComboBox{width:min(200px,max(100px,parent.width - 150px));model:root.sources;current-index:root.source-index;enabled:!root.locked&&!root.busy;selected(v)=>{root.source(self.current-index);}}}
+  Text{text:root.english?"Auto prefers GitHub and falls back to the official mirror on failure or timeout.":"自动优先检查 GitHub，失败或超时后使用官方镜像。";color:root.text-color;wrap:word-wrap;}
+  history-button:=Button{text:root.english?"View update history":"查看更新历史";enabled:!root.locked;clicked=>{root.history();}}
+  if root.busy:Text{text:root.english?"Saving…":"正在保存…";color:root.text-color;}
+  if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}
+  Rectangle{height:16px;}
+ }
+}
+export component ReleaseHistoryDialog inherits Rectangle{
+ in property<bool> english;in property<[ReleaseRow]> rows;in property<color> surface;in property<color> text-color;in property<color> accent;in-out property<int> focused;
+ callback close();
+ public function focus-action(a:int){if a==0{header-close.focus();}else if a==1{content-focus.focus();}else{footer-close.focus();}}
+ public function reset-scroll(){scroll.content-y=0px;}
+ public function scroll(delta:float){scroll.content-y=clamp(scroll.content-y+delta*1px,-max(0px,scroll.content-height - scroll.height),0px);}
+ out property<length> offset:scroll.content-y;
+ background:root.surface;border-color:root.accent.with-alpha(0.5);border-width:1px;border-radius:6px;TouchArea{}
+ VerticalBox{padding:16px;spacing:12px;
+  HorizontalBox{Text{text:root.english?"Update history":"更新历史";font-size:18px;font-weight:700;color:root.text-color;horizontal-stretch:1;}header-close:=Button{width:32px;text:"×";accessible-label:root.english?"Close":"关闭";changed has-focus=>{if self.has-focus{root.focused=0;}}clicked=>{root.close();}}}
+  content-focus:=FocusScope{changed has-focus=>{if self.has-focus{root.focused=1;}}
+   scroll:=ScrollView{width:parent.width;height:parent.height;content-width:self.visible-width;content-height:body.preferred-height;
+    body:=VerticalBox{width:parent.visible-width;padding:0px;spacing:12px;for item in root.rows:VerticalBox{padding:0px;spacing:0px;
+     if item.heading:Text{text:item.title;color:root.text-color;font-weight:700;wrap:word-wrap;}
+     if !item.heading:StyledText{text:item.body;default-color:root.text-color;link-color:root.text-color;selectable:true;}
+    }}
+   }
+  }
+  HorizontalBox{Rectangle{horizontal-stretch:1;}footer-close:=Button{text:root.english?"Close":"关闭";changed has-focus=>{if self.has-focus{root.focused=2;}}clicked=>{root.close();}}}
+ }
+}

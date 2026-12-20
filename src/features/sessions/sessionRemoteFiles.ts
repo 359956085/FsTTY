@@ -34,7 +34,7 @@ export interface SessionRemoteFilesController {
   consumeInitialPath: (sessionId: string, homePath: string | null | undefined) => string;
   dispose: () => void;
   handleTerminalDirectory: (sessionId: string, path: string) => void;
-  loadFiles: (sessionId: string, connectionId: string, path: string) => Promise<boolean>;
+  loadFiles: (sessionId: string, connectionId: string, path: string, notice?: string) => Promise<boolean>;
   openPath: (sessionId: string, path: string) => void;
   refreshFiles: (sessionId: string) => void;
   refreshSession: (sessionId: string) => Promise<void>;
@@ -73,7 +73,7 @@ export function createSessionRemoteFilesController<TRuntime extends RemoteFilesR
     pendingTerminalPaths.delete(sessionId);
   };
 
-  const loadFiles = async (sessionId: string, connectionId: string, path: string) => {
+  const loadFiles = async (sessionId: string, connectionId: string, path: string, notice?: string) => {
     if (!active) return false;
     const requestId = advanceRequest(sessionId);
     options.updateRuntime(sessionId, (runtime) => ({
@@ -81,7 +81,7 @@ export function createSessionRemoteFilesController<TRuntime extends RemoteFilesR
       currentPath: path,
       files: [],
       filesLoading: true,
-      error: null,
+      error: notice ?? null,
     }));
     try {
       const files = await options.listFiles(connectionId, path);
@@ -97,7 +97,7 @@ export function createSessionRemoteFilesController<TRuntime extends RemoteFilesR
       options.updateRuntime(sessionId, (runtime) => ({
         ...runtime,
         filesLoading: false,
-        error: options.resolveError(error),
+        error: notice ? `${notice}\n${options.resolveError(error)}` : options.resolveError(error),
       }));
       return false;
     }

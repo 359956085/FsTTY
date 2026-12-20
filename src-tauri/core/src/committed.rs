@@ -50,10 +50,20 @@ impl<T: Clone + Send + Sync + 'static> Controller<T> {
         self.inner.updates.borrow().clone()
     }
     pub fn save(&self, next: T) -> Result<(), AppError> {
+        self.edit(|_| Ok(Some(next)))
+    }
+    /// Build a field patch from the latest confirmed value under the same save gate.
+    pub fn edit(
+        &self,
+        edit: impl FnOnce(&T) -> Result<Option<T>, AppError>,
+    ) -> Result<(), AppError> {
         let mut state = self.inner.state.lock().unwrap();
         if state.closed || state.status.saving {
             return Err(AppError::Busy("偏好设置正在保存或服务已关闭".into()));
         }
+        let Some(next) = edit(&state.status.value)? else {
+            return Ok(());
+        };
         state.status.saving = true;
         state.status.error = None;
         self.inner.updates.send_replace(state.status.clone());

@@ -23,7 +23,11 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "zh-CN", resolvedLanguage: "zh-CN" },
-    t: (key: string, values?: Record<string, number>) => key === "fileManagement.taskTotals" ? `总文件 ${values?.files} · 总目录 ${values?.directories}` : key,
+    t: (key: string, values?: Record<string, number>) => {
+      if (key === "fileManagement.taskTotals") return `总文件 ${values?.files} · 总目录 ${values?.directories}`;
+      if (key === "sessions.downloadBatchProgress") return `批量下载 ${values?.completed} / ${values?.total}`;
+      return key;
+    },
   }),
 }));
 
@@ -466,6 +470,20 @@ it.each(["upload","download","permissions"] as const)("%s preserves byte progres
  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(direction==="permissions"?"25":"50");
 });
 
+it.each([
+  ["running", 999, "99"],
+  ["running", 1000, "99"],
+  ["failed", 1000, "99"],
+  ["cancelled", 1000, "99"],
+  ["completed", 1000, "100"],
+] as const)("download %s at %i bytes reserves 100%% for completion", (state, transferredBytes, expected) => {
+  renderFilesPane([], { transfer: {
+    id: "job", direction: "download", fileName: "tree", batchTotal: 2, state,
+    transferredBytes, totalBytes: 1000, speedBytesPerSecond: 0, speedUpdatedAtMs: 0,
+  } });
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(expected);
+});
+
 it("Escape restores the disabled upload trigger after closing the picker",async()=>{
  picker.locations.mockResolvedValue({initialPath:"C:/local",locations:[{label:"home",path:"C:/local"}]});
  picker.list.mockResolvedValue({path:"C:/local",parent:"C:/",entries:[],truncated:false});
@@ -486,11 +504,21 @@ it.each(["upload", "download"] as const)("%s shows scanned file/folder totals on
   const progress = screen.getByRole("progressbar");
   expect(progress.getAttribute("aria-valuenow")).toBe("50");
 });
+it.each([0, 2, 3])("download header counts only settled files (%i), excluding links and directory failures", batchIndex => {
+  renderFilesPane([], { transfer: {
+    id: "job", direction: "download", fileName: "tree", phase: "transferring",
+    totalFiles: 3, totalDirectories: 2, batchTotal: 3, batchIndex,
+    skipped: 2, failed: 1, downloaded: batchIndex, transferredBytes: 0, totalBytes: 0,
+    speedBytesPerSecond: 0, speedUpdatedAtMs: 0, state: "running",
+  } });
+  expect(screen.getByText(`批量下载 ${batchIndex} / 3`)).toBeTruthy();
+});
 it("folder-only and cancelled tasks retain exact totals; legacy summaries do not invent them", () => {
   const view = renderFilesPane([], {transfer:{id:"job",direction:"download",fileName:"empty",transferredBytes:0,totalBytes:0,totalFiles:0,totalDirectories:3,itemTotal:3,processedItems:1,completedDirectories:1,batchTotal:0,speedBytesPerSecond:0,speedUpdatedAtMs:0,state:"cancelled"}});
   expect(screen.getByRole("status").textContent).toContain("总文件 0 · 总目录 3");
   view.unmount();
   renderFilesPane([], {transfer:{id:"legacy",direction:"download",fileName:"old",transferredBytes:10,totalBytes:10,downloaded:2,batchTotal:2,speedBytesPerSecond:0,speedUpdatedAtMs:0,state:"completed"}});
   expect(screen.getByRole("status").textContent).toBe("sessions.downloadBatchSummary");
+  expect(screen.getByText("批量下载 2 / 2")).toBeTruthy();
   expect(screen.queryByText(/总文件/)).toBeNull();
 });

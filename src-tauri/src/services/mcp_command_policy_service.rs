@@ -42,69 +42,7 @@ impl McpCommandPolicyService {
     pub fn list_permissions(&self) -> Result<Vec<McpGroupPermission>, AppError> {
         let connection = self.connection()?;
         let transaction = connection.unchecked_transaction().map_err(db_error)?;
-        let mut statement = transaction
-            .prepare(
-                "SELECT group_name, enabled, session_read, file_read, file_transfer,
-                        command_execute, file_write, file_delete, policy_enabled, policy_mode
-                 FROM mcp_group_permissions ORDER BY rowid",
-            )
-            .map_err(db_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, bool>(1)?,
-                    row.get::<_, bool>(2)?,
-                    row.get::<_, bool>(3)?,
-                    row.get::<_, bool>(4)?,
-                    row.get::<_, bool>(5)?,
-                    row.get::<_, bool>(6)?,
-                    row.get::<_, bool>(7)?,
-                    row.get::<_, bool>(8)?,
-                    row.get::<_, String>(9)?,
-                ))
-            })
-            .map_err(db_error)?;
-        let mut permissions = Vec::new();
-        for row in rows {
-            let (
-                group_name,
-                enabled,
-                session_read,
-                file_read,
-                file_transfer,
-                command_execute,
-                file_write,
-                file_delete,
-                policy_enabled,
-                policy_mode,
-            ) = row.map_err(db_error)?;
-            permissions.push(McpGroupPermission {
-                command_policy: McpCommandPolicy {
-                    enabled: policy_enabled,
-                    mode: parse_mode(&policy_mode)?,
-                    allow_rules: load_rules(
-                        &transaction,
-                        &group_name,
-                        McpCommandPolicyMode::Allow,
-                    )?,
-                    exclude_rules: load_rules(
-                        &transaction,
-                        &group_name,
-                        McpCommandPolicyMode::Exclude,
-                    )?,
-                },
-                group_name,
-                enabled,
-                session_read,
-                file_read,
-                file_transfer,
-                command_execute,
-                file_write,
-                file_delete,
-            });
-        }
-        drop(statement);
+        let permissions = read_permissions(&transaction)?;
         transaction.commit().map_err(db_error)?;
         Ok(permissions)
     }
@@ -183,6 +121,30 @@ impl McpCommandPolicyService {
         }
         transaction.commit().map_err(db_error)?;
         Ok(permissions)
+    }
+
+    /// Compare and replace inside one SQLite writer transaction. No settings or transport changes.
+    pub(crate) fn replace_if_current(
+        &mut self,
+        expected: &[McpGroupPermission],
+        next: Vec<McpGroupPermission>,
+    ) -> Result<Vec<McpGroupPermission>, AppError> {
+        let next = normalize_permissions(next)?;
+        let transaction = self
+            .connection_mut()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        if read_permissions(&transaction)? != expected {
+            return Err(AppError::Busy("Permissions changed externally; reload before saving / 权限已被其他窗口修改，请重新读取".into()));
+        }
+        transaction
+            .execute("DELETE FROM mcp_group_permissions", [])
+            .map_err(db_error)?;
+        for p in &next {
+            insert_permission(&transaction, p)?;
+        }
+        transaction.commit().map_err(db_error)?;
+        Ok(next)
     }
 
     pub fn rename_group(&mut self, old_name: &str, new_name: &str) -> Result<(), AppError> {
@@ -517,6 +479,65 @@ fn database_unavailable() -> AppError {
 
 fn db_error(error: rusqlite::Error) -> AppError {
     AppError::Persistence(format!("MCP 策略数据库操作失败：{error}"))
+}
+
+fn read_permissions(transaction: &Transaction<'_>) -> Result<Vec<McpGroupPermission>, AppError> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT group_name, enabled, session_read, file_read, file_transfer,
+                        command_execute, file_write, file_delete, policy_enabled, policy_mode
+                 FROM mcp_group_permissions ORDER BY rowid",
+        )
+        .map_err(db_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, bool>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, bool>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, bool>(5)?,
+                row.get::<_, bool>(6)?,
+                row.get::<_, bool>(7)?,
+                row.get::<_, bool>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })
+        .map_err(db_error)?;
+    let mut permissions = Vec::new();
+    for row in rows {
+        let (
+            group_name,
+            enabled,
+            session_read,
+            file_read,
+            file_transfer,
+            command_execute,
+            file_write,
+            file_delete,
+            policy_enabled,
+            policy_mode,
+        ) = row.map_err(db_error)?;
+        permissions.push(McpGroupPermission {
+            command_policy: McpCommandPolicy {
+                enabled: policy_enabled,
+                mode: parse_mode(&policy_mode)?,
+                allow_rules: load_rules(transaction, &group_name, McpCommandPolicyMode::Allow)?,
+                exclude_rules: load_rules(transaction, &group_name, McpCommandPolicyMode::Exclude)?,
+            },
+            group_name,
+            enabled,
+            session_read,
+            file_read,
+            file_transfer,
+            command_execute,
+            file_write,
+            file_delete,
+        });
+    }
+    drop(statement);
+    Ok(permissions)
 }
 
 #[cfg(test)]
