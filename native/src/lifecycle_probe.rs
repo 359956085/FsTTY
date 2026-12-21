@@ -44,6 +44,17 @@ struct State {
     history: usize,
     output: Arc<AtomicBool>,
     data: PathBuf,
+    #[cfg(windows)]
+    secondary: Option<std::process::Child>,
+}
+#[cfg(windows)]
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.secondary.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Probe {
@@ -274,6 +285,16 @@ impl Probe {
                 s.step = 5;
             }
             7 => {
+                #[cfg(windows)]
+                if let Some(child) = s.secondary.as_mut() {
+                    let Some(status) = child.try_wait().unwrap() else {
+                        return;
+                    };
+                    assert!(status.success(), "secondary exited with {status}");
+                    s.secondary = None;
+                    assert!(visible_text(&s.terms[1], "FSTTY_LIGHT_DETACHED_OUTPUT"));
+                    println!("Secondary launch restored both live CMD sessions");
+                }
                 if tabs.borrow().len() != 2 {
                     return;
                 }
@@ -356,6 +377,7 @@ impl Probe {
                 assert!(self.workspace.terminals().is_empty());
                 assert!(mode.available());
                 mode.signal(TrayEvent::Restore).unwrap();
+                mode.signal(TrayEvent::Restore).unwrap();
                 s.step = 1;
             }
             5 if mode.phase() == Phase::Detached => {
@@ -384,7 +406,19 @@ impl Probe {
             }
             6 if s.output.load(Ordering::Acquire) => {
                 assert_eq!(mode.phase(), Phase::Detached);
-                mode.signal(TrayEvent::Restore).unwrap();
+                // No tray fallback here on Windows: only a second process may
+                // wake this live workspace after its views have been destroyed.
+                #[cfg(windows)]
+                {
+                    s.secondary = Some(
+                        std::process::Command::new(std::env::current_exe().unwrap())
+                            .arg("--data-dir")
+                            .arg(&s.data)
+                            .spawn()
+                            .unwrap(),
+                    );
+                }
+                #[cfg(not(windows))]
                 mode.signal(TrayEvent::Restore).unwrap();
                 s.after = Instant::now();
                 s.step = 7;
@@ -427,6 +461,7 @@ pub fn run(
     choices: Rc<catalogue::Runtime>,
     appearance: appearance::Runtime,
     shortcuts: Controller,
+    instance: Rc<fstty_backend::native::DesktopInstance>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     executor.block_on(host.save_lightweight_preferences(true, false))?;
     let data = std::env::args()
@@ -451,6 +486,8 @@ pub fn run(
             history: 0,
             output: Default::default(),
             data,
+            #[cfg(windows)]
+            secondary: None,
         })),
         workspace: workspace.clone(),
         appearance: appearance.clone(),
@@ -469,7 +506,7 @@ pub fn run(
         choices,
         appearance,
         shortcuts,
-        mode,
+        mode.with_instance(instance),
         Some(Rc::new(probe.clone())),
     )?;
     assert_eq!(probe.state.borrow().step, 12);

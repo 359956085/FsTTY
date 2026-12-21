@@ -112,6 +112,17 @@ async fn stdio_preview_never_prepares_or_replaces_runtime_and_uses_existing_form
     fs::create_dir_all(dir.0.join("mcp-runtime")).unwrap();
     let path = dir.0.join("mcp-runtime/fstty-mcp.cmd");
     fs::write(&path, b"existing launcher").unwrap();
+    assert!(
+        Store::run(&host, Action::Preview(Transport::Stdio, Client::Codex))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"existing launcher");
+    assert_eq!(fs::read_dir(dir.0.join("mcp-runtime")).unwrap().count(), 1);
+    let source = dir.0.join("fixture.exe");
+    fs::write(&source, b"application fixture").unwrap();
+    crate::mcp_runtime::prepare(&dir.0, &source).unwrap();
+    let launcher = fs::read(&path).unwrap();
     for i in 0..7 {
         assert!(matches!(
             Store::run(
@@ -122,8 +133,7 @@ async fn stdio_preview_never_prepares_or_replaces_runtime_and_uses_existing_form
             Ok(Outcome::Preview(_))
         ));
     }
-    assert_eq!(fs::read(&path).unwrap(), b"existing launcher");
-    assert_eq!(fs::read_dir(dir.0.join("mcp-runtime")).unwrap().count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), launcher);
 }
 
 #[tokio::test]

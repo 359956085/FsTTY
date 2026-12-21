@@ -148,6 +148,14 @@ async fn connect_inner(
     Ok(stream)
 }
 
+/// reqwest with rustls-no-provider needs a provider before building a client.
+/// Keep the platform verifier and respect any provider already set by the host.
+pub fn ensure_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
 fn native_tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     let certs = rustls_native_certs::load_native_certs();
     let mut roots = rustls::RootCertStore::empty();

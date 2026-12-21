@@ -1,5 +1,6 @@
 //! Installation waits for human confirmation without a deadline. Only process
 //! termination after confirmation has a bounded, shared deadline.
+pub(crate) mod handoff;
 use super::files;
 use crate::windows::{self, Handle};
 use std::{
@@ -103,7 +104,7 @@ impl Process for Target {
         if handle.0.is_null() {
             return Err(unsafe { GetLastError() });
         }
-        if creation_time(&self.handle)? != creation_time(&handle)? {
+        if creation_time(self.handle.0)? != creation_time(handle.0)? {
             return Err(ERROR_INVALID_PARAMETER);
         }
         if unsafe { TerminateProcess(handle.0, 0) } != 0 {
@@ -113,13 +114,12 @@ impl Process for Target {
         }
     }
 }
-fn creation_time(handle: &Handle) -> Result<u64, u32> {
+fn creation_time(handle: HANDLE) -> Result<u64, u32> {
     let mut created: FILETIME = unsafe { std::mem::zeroed() };
     let mut exited = created;
     let mut kernel = created;
     let mut user = created;
-    if unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) } == 0
-    {
+    if unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
         return Err(unsafe { GetLastError() });
     }
     Ok(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
@@ -199,6 +199,14 @@ fn describe(target: &Target, failure: &Failure, elapsed: Duration) -> String {
     format!("[{}] 旧桌面未能退出，安装已停止; pid={} path={} windows_error={:?} terminate_error={:?} elapsed_ms={}",
         failure.code, target.pid, target.path.display(), failure.error, failure.terminate_error, elapsed.as_millis())
 }
+pub(super) fn close_update(directories: &[PathBuf], caller: &Handle) -> crate::Result<()> {
+    close_inner(
+        || targets(directories),
+        None::<fn() -> crate::Result<()>>,
+        Duration::from_secs(10),
+        Some(caller),
+    )
+}
 pub(super) fn close(directories: &[PathBuf], confirm: bool) -> crate::Result<()> {
     close_with(
         || targets(directories),
@@ -223,9 +231,17 @@ pub(super) fn close(directories: &[PathBuf], confirm: bool) -> crate::Result<()>
     )
 }
 fn close_with(
+    scan: impl FnMut() -> crate::Result<Vec<Target>>,
+    confirm: Option<impl FnOnce() -> crate::Result<()>>,
+    budget: Duration,
+) -> crate::Result<()> {
+    close_inner(scan, confirm, budget, None)
+}
+fn close_inner(
     mut scan: impl FnMut() -> crate::Result<Vec<Target>>,
     confirm: Option<impl FnOnce() -> crate::Result<()>>,
     budget: Duration,
+    caller: Option<&Handle>,
 ) -> crate::Result<()> {
     let mut processes = scan()?;
     if !processes.is_empty() {
@@ -238,6 +254,9 @@ fn close_with(
     }
     // This clock deliberately starts only AFTER the user's decision.
     let started = Instant::now();
+    if let Some(caller) = caller {
+        handoff::drain(&processes, caller, budget.saturating_sub(started.elapsed()))?;
+    }
     if let Err(failure) = stop_batch(&processes, budget, || started.elapsed()) {
         return Err(describe(
             &processes[failure.index],
@@ -428,6 +447,95 @@ mod tests {
                 path: std::env::current_exe().unwrap(),
             }
         }
+    }
+
+    #[test]
+    fn update_shutdown_child() {
+        let Ok(mode) = std::env::var("FSTTY_HANDOFF_CHILD") else {
+            return;
+        };
+        // Permit only this fixture's owner to stand in for the elevated sender.
+        let exit = handoff::create("D:P(A;;GA;;;OW)").unwrap();
+        let helper = Handle(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
+        assert!(!helper.0.is_null());
+        println!("HANDOFF_READY");
+        assert!(handoff::wait(&exit, &helper, 15_000).unwrap());
+        match mode.as_str() {
+            "timeout" => std::thread::sleep(Duration::from_secs(15)),
+            "error" => std::process::exit(7),
+            "normal" => println!("HANDOFF_DRAINED"),
+            _ => panic!("unknown test mode"),
+        }
+    }
+
+    fn handoff_child(mode: &str) -> (Owned, std::io::BufReader<std::process::ChildStdout>) {
+        use std::io::{BufRead, BufReader};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut child = Owned(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "installation::desktop_shutdown::tests::update_shutdown_child",
+                    "--nocapture",
+                ])
+                .env("FSTTY_HANDOFF_CHILD", mode)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut output = BufReader::new(child.0.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("HANDOFF_READY") {
+            assert_ne!(output.read_line(&mut line).unwrap(), 0, "{line}");
+        }
+        (child, output)
+    }
+
+    fn deploy_fixture(child: &Owned, budget: Duration) -> crate::Result<()> {
+        let caller = child.target();
+        let mut snapshots = VecDeque::from([vec![child.target()], vec![]]);
+        close_inner(
+            || Ok(snapshots.pop_front().unwrap()),
+            None::<fn() -> crate::Result<()>>,
+            budget,
+            Some(&caller.handle),
+        )
+    }
+
+    #[test]
+    fn update_waits_for_normal_exit_and_only_signals_the_matched_caller() {
+        use std::io::Read;
+        let (mut child, mut output) = handoff_child("normal");
+        let other = Owned::spawn();
+        handoff::drain(&[child.target()], &other.target().handle, Duration::ZERO).unwrap();
+        assert_eq!(child.target().wait(Duration::from_millis(50)), Ok(false));
+        deploy_fixture(&child, Duration::from_secs(10)).unwrap();
+        assert!(child.0.wait().unwrap().success());
+        let mut text = String::new();
+        output.read_to_string(&mut text).unwrap();
+        assert!(text.contains("HANDOFF_DRAINED"), "{text}");
+        assert_eq!(other.target().wait(Duration::ZERO), Ok(false));
+    }
+
+    #[test]
+    fn update_timeout_or_failed_cleanup_stops_before_deployment() {
+        let (child, _) = handoff_child("timeout");
+        let error = deploy_fixture(&child, Duration::from_millis(50)).unwrap_err();
+        assert!(error.contains("desktop_exit_timeout"), "{error}");
+        assert_eq!(child.target().wait(Duration::ZERO), Ok(false));
+        let (child, _) = handoff_child("error");
+        let error = deploy_fixture(&child, Duration::from_secs(10)).unwrap_err();
+        assert!(error.contains("exit_code=7"), "{error}");
+    }
+
+    #[test]
+    fn legacy_update_still_uses_the_existing_stop_path() {
+        let mut child = Owned::spawn();
+        deploy_fixture(&child, Duration::from_secs(10)).unwrap();
+        assert!(child.0.wait().unwrap().success());
     }
 
     #[test]

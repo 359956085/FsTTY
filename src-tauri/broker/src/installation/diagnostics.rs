@@ -55,7 +55,19 @@ pub fn operation_id(value: Option<&str>) -> String {
 }
 
 pub fn classify_failure(command: &str, error: &str) -> FailureReport {
-    let (phase, code, message) = if error.contains("原调用进程已退出") {
+    let (phase, code, message) = if error.starts_with("[committed_cleanup]") {
+        (
+            "cleanup",
+            "cleanup_pending",
+            "安装已完成，恢复材料尚未清理。请重新运行安装包以重试清理。",
+        )
+    } else if error.starts_with("[committed_launch]") {
+        (
+            "launch",
+            "launch_failed",
+            "更新已完成，但无法自动启动桌面。请手动打开 FsTTY。",
+        )
+    } else if error.contains("原调用进程已退出") {
         (
             "caller",
             "caller_exited",
@@ -131,6 +143,12 @@ pub fn classify_failure(command: &str, error: &str) -> FailureReport {
             "rollback",
             "rollback_failed",
             "自动恢复未完成。恢复材料已保留，请查看后台安装日志。",
+        )
+    } else if error.starts_with("[target_busy]") {
+        (
+            "deploy",
+            "target_busy",
+            "安装文件正被占用。请关闭使用该文件的程序后重试。详细信息见 %ProgramData%\\FsTTY\\logs。",
         )
     } else if command == "--deploy-desktop" {
         (

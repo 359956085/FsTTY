@@ -15,7 +15,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use windows_sys::Win32::{Storage::FileSystem::*, UI::WindowsAndMessaging::*};
 
-const MAX_INSTALLER: u64 = 256 * 1024 * 1024;
+pub const MAX_INSTALLER: u64 = 256 * 1024 * 1024;
 static UPLOAD: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 #[derive(Serialize, Deserialize)]
@@ -34,7 +34,9 @@ fn now() -> crate::Result<u64> {
         .map_err(|_| "系统时间无效".into())
 }
 
-fn verify(bytes: &[u8], signature: &str) -> crate::Result<()> {
+/// The desktop also verifies downloads before requesting staging. The service
+/// always performs its own checks again at staging and at installation.
+pub fn verify(bytes: &[u8], signature: &str) -> crate::Result<()> {
     verify_with_key(bytes, signature, env!("FSTTY_RELEASE_PUBLIC_KEY"))
 }
 

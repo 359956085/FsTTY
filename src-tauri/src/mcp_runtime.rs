@@ -57,17 +57,21 @@ pub fn launch_spec(app_data_dir: &Path) -> McpStdioLaunchSpec {
 }
 
 /// Read and validate an already prepared runtime without replacing any installation resources.
-pub(crate) fn prepared_launch(app_data_dir: &Path) -> Result<McpStdioLaunchSpec, String> {
+pub(crate) fn prepared_launch(
+    app_data_dir: &Path,
+    installed_hash: Option<&str>,
+) -> Result<McpStdioLaunchSpec, String> {
     let directory = runtime_directory(app_data_dir);
     let error = || {
-        "No valid prepared STDIO runtime. Prepare it with the existing desktop app / 尚无合法的 STDIO 运行时，请先使用现有桌面版准备".to_owned()
+        "Invalid STDIO runtime. Repair the installation in About / STDIO 运行时无效，请在已安装桌面的“关于”页修复安装入口".to_owned()
     };
     if fs::read(directory.join(LAUNCHER_FILE)).map_err(|_| error())? != LAUNCHER_CONTENT.as_bytes()
     {
         return Err(error());
     }
     let name = fs::read_to_string(directory.join(CURRENT_RUNTIME_FILE)).map_err(|_| error())?;
-    let name = name.trim();
+    // cmd.exe reads the first line verbatim. Do not validate a different, trimmed command.
+    let name = name.strip_suffix("\r\n").ok_or_else(error)?;
     if name.len() > 240
         || !name.starts_with(RUNTIME_PREFIX)
         || !name.ends_with(RUNTIME_SUFFIX)
@@ -82,7 +86,8 @@ pub(crate) fn prepared_launch(app_data_dir: &Path) -> Result<McpStdioLaunchSpec,
         .and_then(|n| n.rsplit_once('-'))
         .map(|(_, h)| h)
         .ok_or_else(error)?;
-    if hash.len() != 64
+    if installed_hash.is_some_and(|expected| !hash.eq_ignore_ascii_case(expected))
+        || hash.len() != 64
         || !hash.bytes().all(|b| b.is_ascii_hexdigit())
         || sha256_file(&directory.join(name)).map_err(|_| error())? != hash
     {
@@ -104,6 +109,30 @@ fn prepare_from_source(
     source_executable: &Path,
     version: &str,
 ) -> Result<PathBuf, String> {
+    prepare_checked(app_data_dir, source_executable, version, None).map(|(path, _)| path)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn prepare_installed(
+    app_data_dir: &Path,
+    source_executable: &Path,
+    expected: &str,
+) -> Result<bool, String> {
+    prepare_checked(
+        app_data_dir,
+        source_executable,
+        env!("CARGO_PKG_VERSION"),
+        Some(expected),
+    )
+    .map(|(_, changed)| changed)
+}
+
+fn prepare_checked(
+    app_data_dir: &Path,
+    source_executable: &Path,
+    version: &str,
+    expected: Option<&str>,
+) -> Result<(PathBuf, bool), String> {
     let directory = runtime_directory(app_data_dir);
     fs::create_dir_all(&directory).map_err(|error| format!("无法创建 MCP 运行时目录：{error}"))?;
     let lock_path = directory.join(PREPARE_LOCK_FILE);
@@ -116,7 +145,7 @@ fn prepare_from_source(
         .map_err(|error| format!("无法打开 MCP 运行时更新锁：{error}"))?;
     FileExt::lock_exclusive(&lock).map_err(|error| format!("无法锁定 MCP 运行时更新：{error}"))?;
 
-    let result = prepare_locked(&directory, source_executable, version);
+    let result = prepare_locked(&directory, source_executable, version, expected);
     let unlock_result = FileExt::unlock(&lock);
     match (result, unlock_result) {
         (Ok(path), Ok(())) => Ok(path),
@@ -129,7 +158,8 @@ fn prepare_locked(
     directory: &Path,
     source_executable: &Path,
     version: &str,
-) -> Result<PathBuf, String> {
+    expected: Option<&str>,
+) -> Result<(PathBuf, bool), String> {
     if !source_executable.is_file() {
         return Err(format!(
             "FsTTY 程序文件不存在：{}",
@@ -137,20 +167,28 @@ fn prepare_locked(
         ));
     }
     let source_hash = sha256_file(source_executable)?;
+    if expected.is_some_and(|hash| !hash.eq_ignore_ascii_case(&source_hash)) {
+        return Err("Installation changed. Restart FsTTY / 安装程序已改变，请重启 FsTTY".into());
+    }
     let runtime_name = format!(
         "{RUNTIME_PREFIX}{}-{source_hash}{RUNTIME_SUFFIX}",
         sanitize_version(version)
     );
     let runtime_path = directory.join(&runtime_name);
-    ensure_runtime_copy(source_executable, &runtime_path, &source_hash)?;
+    let replaced = ensure_runtime_copy(
+        source_executable,
+        &runtime_path,
+        &source_hash,
+        expected.is_some(),
+    )?;
 
     atomic_write_if_changed(&directory.join(LAUNCHER_FILE), LAUNCHER_CONTENT.as_bytes())?;
-    atomic_write_if_changed(
+    let changed = atomic_write_if_changed(
         &directory.join(CURRENT_RUNTIME_FILE),
         format!("{runtime_name}\r\n").as_bytes(),
     )?;
     cleanup_old_runtimes(directory, &runtime_name);
-    Ok(runtime_path)
+    Ok((runtime_path, changed || replaced))
 }
 
 fn runtime_directory(app_data_dir: &Path) -> PathBuf {
@@ -170,7 +208,7 @@ fn sanitize_version(version: &str) -> String {
         .collect()
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path)
         .map_err(|error| format!("无法读取 MCP 运行时来源 {}：{error}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -191,16 +229,22 @@ fn ensure_runtime_copy(
     source: &Path,
     destination: &Path,
     expected_hash: &str,
-) -> Result<(), String> {
-    if destination.exists() {
-        let existing_hash = sha256_file(destination)?;
-        if existing_hash == expected_hash {
-            return Ok(());
+    verified_installation: bool,
+) -> Result<bool, String> {
+    let replacing = destination
+        .try_exists()
+        .map_err(|error| error.to_string())?;
+    if replacing {
+        if sha256_file(destination)? == expected_hash {
+            return Ok(false);
         }
-        return Err(format!(
-            "MCP 运行时校验失败，请重新启动 FsTTY：{}",
-            destination.display()
-        ));
+        // Only a source pinned to the installation record can repair a corrupt copy.
+        if !verified_installation {
+            return Err(format!(
+                "MCP 运行时校验失败，请重新启动 FsTTY：{}",
+                destination.display()
+            ));
+        }
     }
 
     let parent = destination
@@ -208,9 +252,12 @@ fn ensure_runtime_copy(
         .ok_or_else(|| "MCP 运行时路径缺少父目录".to_owned())?;
     let temp = parent.join(format!(".fstty-runtime-{}.tmp", Uuid::new_v4()));
     if let Err(error) = fs::copy(source, &temp) {
+        let _ = fs::remove_file(&temp);
         return Err(format!("无法复制 MCP 运行时：{error}"));
     }
-    let copied_hash = sha256_file(&temp)?;
+    let copied_hash = sha256_file(&temp).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })?;
     if copied_hash != expected_hash {
         let _ = fs::remove_file(&temp);
         return Err("MCP 运行时复制后校验失败".to_owned());
@@ -223,24 +270,29 @@ fn ensure_runtime_copy(
         let _ = fs::remove_file(&temp);
         return Err(format!("无法同步 MCP 运行时文件：{error}"));
     }
-    if destination.exists() {
+    if !replacing && destination.exists() {
         let _ = fs::remove_file(&temp);
         return if sha256_file(destination)? == expected_hash {
-            Ok(())
+            Ok(false)
         } else {
             Err("并发创建的 MCP 运行时校验失败".to_owned())
         };
     }
-    if let Err(error) = fs::rename(&temp, destination) {
+    let committed = if replacing {
+        replace_file(&temp, destination)
+    } else {
+        fs::rename(&temp, destination)
+    };
+    if let Err(error) = committed {
         let _ = fs::remove_file(&temp);
         return Err(format!("无法提交 MCP 运行时文件：{error}"));
     }
-    Ok(())
+    Ok(replacing)
 }
 
-fn atomic_write_if_changed(path: &Path, content: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write_if_changed(path: &Path, content: &[u8]) -> Result<bool, String> {
     if fs::read(path).is_ok_and(|current| current == content) {
-        return Ok(());
+        return Ok(false);
     }
     let parent = path
         .parent()
@@ -260,7 +312,7 @@ fn atomic_write_if_changed(path: &Path, content: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         return Err(format!("无法提交 MCP 运行时元数据：{error}"));
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(target_os = "windows")]
@@ -341,6 +393,37 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         names
+    }
+
+    #[test]
+    fn installed_runtime_pins_hash_and_rejects_stale_or_noncanonical_pointer() {
+        let data = directory("installed");
+        let exe = data.join("fstty.exe");
+        fs::write(&exe, b"initial program").unwrap();
+        let first = sha256_file(&exe).unwrap();
+        assert!(prepare_installed(&data, &exe, &first).unwrap());
+        assert!(!prepare_installed(&data, &exe, &first).unwrap());
+        let pointer = runtime_directory(&data).join(CURRENT_RUNTIME_FILE);
+        let original = fs::read_to_string(&pointer).unwrap();
+        fs::write(&pointer, format!(" {original}")).unwrap();
+        assert!(prepared_launch(&data, Some(&first)).is_err());
+        fs::write(&pointer, &original).unwrap();
+        let copy = runtime_directory(&data).join(original.trim());
+        fs::write(&copy, b"corrupt").unwrap();
+        assert!(prepare(&data, &exe).is_err());
+        assert!(prepared_launch(&data, Some(&first)).is_err());
+        assert!(prepare_installed(&data, &exe, &first).unwrap());
+        assert_eq!(fs::read(&copy).unwrap(), b"initial program");
+        fs::write(&exe, b"next program").unwrap();
+        let next = sha256_file(&exe).unwrap();
+        assert!(prepared_launch(&data, Some(&next)).is_err());
+        assert!(prepare_installed(&data, &exe, &first).is_err());
+        assert_eq!(fs::read_to_string(&pointer).unwrap(), original);
+        assert!(prepared_launch(&data, Some(&first)).is_ok());
+        assert!(prepare_installed(&data, &exe, &next).unwrap());
+        assert!(prepared_launch(&data, Some(&next)).is_ok());
+        assert!(prepared_launch(&data, Some(&first)).is_err());
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

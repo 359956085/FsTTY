@@ -3,7 +3,7 @@ use super::NativeHost;
 use crate::{
     local_agent_setup::{self, LocalAgentHttpConfig},
     models::AppError,
-    services::{mcp_transport, RuntimeServices},
+    services::mcp_transport,
 };
 use fstty_core::{
     agent_setup::{Action, LocalAgentTransport, Outcome, Store, Task},
@@ -17,14 +17,15 @@ impl NativeHost {
 }
 impl Store for NativeHost {
     fn run(&self, action: Action) -> Task<'_> {
-        Box::pin(perform(self.state.clone(), action, None))
+        Box::pin(perform_at(self.clone(), action, None))
     }
 }
-async fn perform(
-    state: RuntimeServices,
+async fn perform_at(
+    host: NativeHost,
     action: Action,
     home: Option<PathBuf>,
 ) -> Result<Outcome, AppError> {
+    let state = host.state.clone();
     let configuration = state.mcp_configuration_lock.clone().lock_owned().await;
     let home = home
         .map(Ok)
@@ -47,8 +48,7 @@ async fn perform(
             let directory = state.app_data_directory.clone();
             tokio::task::spawn_blocking(move || {
                 let _configuration = configuration;
-                let runtime_ready =
-                    http.is_some() || crate::mcp_runtime::prepared_launch(&directory).is_ok();
+                let runtime_ready = http.is_some() || host.checked_stdio().is_ok();
                 let capabilities = local_agent_setup::inspect_at(&home, &directory, http);
                 Ok(Outcome::Inspected {
                     capabilities,
@@ -81,9 +81,8 @@ async fn perform(
                 ));
             }
             let launch = if transport == LocalAgentTransport::Stdio {
-                let dir = state.app_data_directory.clone();
                 Some(
-                    tokio::task::spawn_blocking(move || crate::mcp_runtime::prepared_launch(&dir))
+                    tokio::task::spawn_blocking(move || host.checked_stdio())
                         .await
                         .map_err(|e| AppError::Internal(e.to_string()))?
                         .map_err(AppError::Validation)?,

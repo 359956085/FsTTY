@@ -35,7 +35,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 fs2 = "0.4"
 fstty-network = { path = "network" }
 fstty-core = { path = "core" }
-reqwest = { version = "0.13", default-features = false, features = ["socks"] }
+reqwest = { version = "0.13", default-features = false, features = ["socks", "rustls-no-provider"] }
 log = "0.4"
 jsonc-parser = { version = "0.33", features = ["cst", "serde"] }
 russh = { version = "0.65.1", default-features = false, features = ["ring", "rsa"] }

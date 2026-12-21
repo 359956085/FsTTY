@@ -1,5 +1,30 @@
 //! Process entries shared without creating a GUI.
 use crate::{app_paths, logging, mcp, services};
+
+/// Classify arguments after argv[0], before any GUI or profile initialization.
+/// The installer and local host own the first argument. Older agent launchers
+/// may put additional arguments before the STDIO switch.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProcessEntry<'a> {
+    Desktop,
+    #[cfg(windows)]
+    InstallerProbe,
+    LocalTerminalHost(&'a [String]),
+    McpStdio,
+}
+
+impl<'a> ProcessEntry<'a> {
+    pub fn from_args(args: &'a [String]) -> Self {
+        match args.split_first() {
+            #[cfg(windows)]
+            Some((flag, _)) if flag == "--check-webview-runtime" => Self::InstallerProbe,
+            Some((flag, tail)) if flag == "--local-terminal-host" => Self::LocalTerminalHost(tail),
+            _ if args.iter().any(|a| a == "--mcp-stdio") => Self::McpStdio,
+            _ => Self::Desktop,
+        }
+    }
+}
+
 pub fn run_local_terminal_host(arguments: &[String]) -> Result<(), String> {
     let result = services::local_terminal_service::run_host(arguments);
     #[cfg(windows)]
@@ -37,6 +62,13 @@ pub fn run_mcp_stdio() -> Result<(), String> {
     let directory = app_paths::stdio_data_directory()?;
     let settings =
         services::SettingsService::load_for_stdio(&directory).map_err(|error| error.to_string())?;
+    serve_stdio(directory, settings)
+}
+
+pub(crate) fn serve_stdio(
+    directory: std::path::PathBuf,
+    settings: services::SettingsService,
+) -> Result<(), String> {
     let logs = directory.join("logs");
     logging::prepare_log_directory(&directory, &logs)?;
     logging::init_stdio(logs)?;
@@ -46,4 +78,49 @@ pub fn run_mcp_stdio() -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(mcp::run_stdio(directory, settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProcessEntry;
+
+    #[test]
+    fn entry_keeps_desktop_and_stdio_separate() {
+        for args in [
+            vec![],
+            vec!["--login".into()],
+            vec!["--mcp-stdio-extra".into()],
+        ] {
+            assert_eq!(ProcessEntry::from_args(&args), ProcessEntry::Desktop);
+        }
+        let args = ["--client-option".into(), "--mcp-stdio".into()];
+        assert_eq!(ProcessEntry::from_args(&args), ProcessEntry::McpStdio);
+        assert_eq!(ProcessEntry::from_args(&args[1..]), ProcessEntry::McpStdio);
+    }
+
+    #[test]
+    fn host_owns_its_entire_tail_even_if_it_contains_another_switch() {
+        let args = [
+            "--local-terminal-host".into(),
+            "a b".into(),
+            "--mcp-stdio".into(),
+        ];
+        assert_eq!(
+            ProcessEntry::from_args(&args),
+            ProcessEntry::LocalTerminalHost(&args[1..])
+        );
+        assert_eq!(
+            ProcessEntry::from_args(&args[..1]),
+            ProcessEntry::LocalTerminalHost(&[])
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_probe_is_only_recognized_in_first_position() {
+        let args = ["--check-webview-runtime".into(), "--mcp-stdio".into()];
+        assert_eq!(ProcessEntry::from_args(&args), ProcessEntry::InstallerProbe);
+        let args = ["other".into(), "--check-webview-runtime".into()];
+        assert_eq!(ProcessEntry::from_args(&args), ProcessEntry::Desktop);
+    }
 }

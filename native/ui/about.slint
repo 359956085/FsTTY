@@ -1,11 +1,35 @@
 import {VerticalBox,HorizontalBox,Button,CheckBox,ComboBox,ScrollView} from "std-widgets.slint";
 export struct ReleaseRow {title:string,body:styled-text,heading:bool}
+export global UpdatePanel {
+ in property<bool> installing;
+ in property<bool> enabled;
+ in property<bool> busy;
+ in property<bool> available;
+ in property<bool> verified;
+ in property<bool> current;
+ in property<bool> cancellable;
+ in property<string> error;
+ in property<string> title;
+ in property<string> notes;
+ in property<string> progress;
+ callback action(int);
+}
+export global InstallationPanel {
+ in property<string> directory;
+ in property<string> issues;
+ in property<bool> busy;
+ in property<bool> restart-agent;
+ callback repair();
+}
 export component AboutPanel inherits ScrollView{
  in property<bool> english;in property<bool> locked;in property<bool> busy;in property<bool> opening;in property<bool> copied;in property<bool> auto-update;in property<int> source-index;
  in property<string> version;in property<string> project;in property<string> email;in property<string> error;in property<color> text-color;in property<color> error-color;
  callback open-project();callback copy-email();callback history();callback update-auto(bool);callback source(int);
  public function focus-default(){project-button.focus();}
  public function focus-history(){history-button.focus();}
+ public function show-updates(show:bool){
+  root.content-y=show?clamp(44px - check-button.y,-max(0px,root.content-height - root.height),0px):0px;
+ }
  public function refresh-controls(){auto-control.checked=root.auto-update;source-control.current-index=root.source-index;source-control.current-value=self.sources[root.source-index];}
  property<[string]> sources:[root.english?"Auto (GitHub first)":"自动（GitHub 优先）","GitHub",root.english?"Official mirror":"官方镜像"];
  out property<bool> check-enabled:check-button.enabled;
@@ -15,6 +39,15 @@ export component AboutPanel inherits ScrollView{
   Text{text:root.english?"About":"关于";color:root.text-color;font-size:22px;font-weight:700;}
   Text{text:"FsTTY";color:root.text-color;font-size:18px;font-weight:700;}
   Text{text:(root.english?"Current version: v":"当前版本：v")+root.version;color:root.text-color;}
+  if InstallationPanel.directory != "": VerticalBox {
+   padding:0px;spacing:8px;
+   Text{text:root.english?"Installation":"安装信息";color:root.text-color;font-weight:700;}
+   Text{text:InstallationPanel.directory;color:root.text-color;wrap:char-wrap;}
+   Text{text:root.english?"Check the STDIO runtime and update shortcuts and Agent entries that still point to a previous installation.":"检查 STDIO 运行时，更新仍指向旧安装目录的快捷方式和 Agent 配置。";color:root.text-color;wrap:word-wrap;}
+   if InstallationPanel.issues!="":Text{text:InstallationPanel.issues;color:root.error-color;wrap:word-wrap;}
+   if InstallationPanel.restart-agent:Text{text:root.english?"The STDIO runtime changed. Restart your Agent.":"STDIO 运行时已更新，请重启 Agent。";color:root.text-color;wrap:word-wrap;}
+   Button{text:InstallationPanel.busy?(root.english?"Checking…":"正在检查…"):(root.english?"Repair installation entries":"修复安装入口");enabled:!root.locked&&!InstallationPanel.busy;clicked=>{InstallationPanel.repair();}}
+  }
   Text{text:root.english?"Project address":"项目地址";color:root.text-color;}
   project-button:=Button{text:root.project;enabled:!root.locked&&!root.opening;clicked=>{root.open-project();}}
   Text{text:root.english?"Contact email":"联系邮箱";color:root.text-color;}
@@ -22,8 +55,32 @@ export component AboutPanel inherits ScrollView{
   Text{text:"Slint • slint.dev";color:root.text-color;}
   Text{text:root.english?"Terminal rendering: slint_term. License notices are retained with the application resources.":"终端渲染：slint_term。许可声明随应用资源保留。";color:root.text-color;wrap:word-wrap;}
   Text{text:root.english?"Application updates":"应用更新";color:root.text-color;font-weight:700;}
-  check-button:=Button{text:root.english?"Check for updates":"检查更新";enabled:false;}
-  Text{text:root.english?"Update checks and installation are not available in this native preview.":"此原生预览入口尚未启用更新检查与安装。";color:root.text-color;wrap:word-wrap;}
+  check-button:=Button{
+   text:root.english?"Check for updates":"检查更新";
+   enabled:UpdatePanel.enabled&&!root.locked&&!root.busy&&!UpdatePanel.busy&&!UpdatePanel.available;
+   clicked=>{UpdatePanel.action(0);}
+  }
+  if !UpdatePanel.enabled:Text{text:root.english?"Update checks and installation are not available in this native preview.":"此原生预览入口尚未启用更新检查与安装。";color:root.text-color;wrap:word-wrap;}
+  if UpdatePanel.current:Text{text:root.english?"You're up to date.":"已是最新版本。";color:root.text-color;}
+  if UpdatePanel.error!="":Text{text:UpdatePanel.error;color:root.error-color;wrap:word-wrap;}
+  if UpdatePanel.busy:HorizontalBox{
+   Text{text:UpdatePanel.progress;color:root.text-color;horizontal-stretch:1;wrap:word-wrap;}
+   if UpdatePanel.cancellable:Button{text:root.english?"Cancel":"取消";enabled:!root.locked;clicked=>{UpdatePanel.action(4);}}
+  }
+  if UpdatePanel.available:VerticalBox{
+   padding:0px;spacing:8px;
+   Text{text:UpdatePanel.title;color:root.text-color;font-weight:700;wrap:word-wrap;}
+   Text{text:UpdatePanel.verified?
+    (root.english?"Signature verified. Installation requires Windows confirmation and interrupts sessions and file transfers.":"签名验证通过。安装需要 Windows 确认，并会中断终端会话和文件传输。"):
+    (root.english?"Download and verify the signature without starting installation.":"下载并验证签名，不启动安装。");color:root.text-color;wrap:word-wrap;}
+   if !UpdatePanel.busy:HorizontalBox{
+    if UpdatePanel.verified:Button{text:root.english?"Install update":"安装更新";enabled:!root.locked&&!root.busy&&!InstallationPanel.busy;clicked=>{UpdatePanel.action(5);}}
+    if !UpdatePanel.verified:Button{text:root.english?"Download and verify":"下载并验签";enabled:!root.locked&&!root.busy;clicked=>{UpdatePanel.action(1);}}
+    if !UpdatePanel.verified:Button{text:root.english?"Skip this version":"忽略此版本";enabled:!root.locked;clicked=>{UpdatePanel.action(2);}}
+    Button{text:root.english?"Dismiss":"关闭";enabled:!root.locked;clicked=>{UpdatePanel.action(3);}}
+   }
+   if UpdatePanel.notes!="":Text{text:UpdatePanel.notes;color:root.text-color;wrap:word-wrap;}
+  }
   HorizontalBox{Text{text:root.english?"Check for updates automatically":"自动检查更新";color:root.text-color;wrap:word-wrap;horizontal-stretch:1;}auto-control:=CheckBox{text:"";accessible-label:root.english?"Check for updates automatically":"自动检查更新";checked:root.auto-update;enabled:!root.locked&&!root.busy;toggled=>{root.update-auto(self.checked);}}}
   Text{text:root.english?"Save the startup update preference. Updates still require confirmation before installation.":"保存启动时检查更新的偏好，安装更新仍需确认。";color:root.text-color;wrap:word-wrap;}
   HorizontalBox{Text{text:root.english?"Update source":"更新来源";color:root.text-color;vertical-alignment:center;horizontal-stretch:1;}source-control:=ComboBox{width:min(200px,max(100px,parent.width - 150px));model:root.sources;current-index:root.source-index;enabled:!root.locked&&!root.busy;selected(v)=>{root.source(self.current-index);}}}

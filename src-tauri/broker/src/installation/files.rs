@@ -254,13 +254,7 @@ impl DirectoryLock {
             path: path.to_path_buf(),
         })
     }
-    pub fn file(&self, name: &str) -> crate::Result<LockedFile<'_>> {
-        self.open_file(name, false)
-    }
     pub fn file_for_delete(&self, name: &str) -> crate::Result<LockedFile<'_>> {
-        self.open_file(name, true)
-    }
-    fn open_file(&self, name: &str, delete: bool) -> crate::Result<LockedFile<'_>> {
         if !matches!(name, "fstty.exe" | "fstty-broker.exe" | "uninstall.exe") {
             return Err("未登记的安装文件".into());
         }
@@ -268,8 +262,7 @@ impl DirectoryLock {
         let raw = unsafe {
             CreateFileW(
                 wide(&path.to_string_lossy()).as_ptr(),
-                // 只读锁仍禁止外部改写与删除，且兼容系统版本资源读取器。
-                GENERIC_READ | if delete { DELETE } else { 0 },
+                GENERIC_READ | DELETE,
                 FILE_SHARE_READ,
                 null(),
                 OPEN_EXISTING,
@@ -278,7 +271,14 @@ impl DirectoryLock {
             )
         };
         if raw == INVALID_HANDLE_VALUE {
-            if unsafe { GetLastError() } == ERROR_FILE_NOT_FOUND {
+            let error = unsafe { GetLastError() };
+            if error == ERROR_SHARING_VIOLATION {
+                return Err(format!(
+                    "[target_busy] {} 被占用，请解除占用后重试",
+                    path.display()
+                ));
+            }
+            if error == ERROR_FILE_NOT_FOUND {
                 return Ok(LockedFile {
                     file: None,
                     directory: self,
@@ -546,7 +546,7 @@ mod tests {
         std::fs::write(&original, b"keep").unwrap();
         std::fs::hard_link(&original, root.join("fstty.exe")).unwrap();
         let directory = DirectoryLock::open(&root, false).unwrap();
-        assert!(directory.file("fstty.exe").is_err());
+        assert!(directory.file_for_delete("fstty.exe").is_err());
         assert_eq!(std::fs::read(&original).unwrap(), b"keep");
         drop(directory);
         std::fs::remove_file(root.join("fstty.exe")).unwrap();
@@ -562,7 +562,7 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("fstty.exe"), b"old").unwrap();
         let directory = DirectoryLock::open(&target, false).unwrap();
-        let mut executable = directory.file("fstty.exe").unwrap();
+        let mut executable = directory.file_for_delete("fstty.exe").unwrap();
         assert!(std::fs::rename(&root, root.with_extension("moved")).is_err());
         assert!(directory.file_for_delete("fstty.exe").is_err());
         assert_eq!(executable.bytes().unwrap(), b"old");
@@ -653,7 +653,7 @@ mod tests {
             std::env::temp_dir().join(format!("fstty-install-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let directory = DirectoryLock::open(&root, false).unwrap();
-        let mut executable = directory.file("fstty.exe").unwrap();
+        let mut executable = directory.file_for_delete("fstty.exe").unwrap();
         assert!(!executable.existed);
         assert!(executable.bytes().unwrap().is_empty());
         assert!(!root.join("fstty.exe").exists());
@@ -673,7 +673,7 @@ mod tests {
             let path = root.join(format!("新版 桌面{}", "测".repeat(length)));
             let directory = DirectoryLock::open(&path, true).unwrap();
             for _ in 0..8 {
-                let mut executable = directory.file("fstty.exe").unwrap();
+                let mut executable = directory.file_for_delete("fstty.exe").unwrap();
                 executable.replace(b"new").unwrap();
             }
             directory
@@ -715,7 +715,7 @@ mod tests {
         let expected = version_size(&path);
         assert!(expected > 0);
         let directory = DirectoryLock::open(&root, false).unwrap();
-        let executable = directory.file("fstty.exe").unwrap();
+        let executable = directory.file_for_delete("fstty.exe").unwrap();
         assert_eq!(version_size(&path), expected);
         let mut version = vec![0u8; expected as usize];
         assert_ne!(

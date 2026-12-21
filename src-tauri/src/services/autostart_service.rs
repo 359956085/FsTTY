@@ -1,6 +1,9 @@
 use crate::models::AppError;
 use std::sync::{Arc, Mutex};
 
+#[cfg(windows)]
+mod installed;
+
 type AutostartResult<T> = Result<T, AppError>;
 
 /// 系统登记是唯一真值；轻量模式仍由现有 GUI 启动流程决定。

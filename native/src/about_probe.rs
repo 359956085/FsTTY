@@ -26,6 +26,8 @@ use tokio::sync::oneshot;
 type Reply = oneshot::Sender<Result<Outcome, AppError>>;
 #[derive(Default)]
 pub struct Fixture {
+    updates: Mutex<Vec<crate::updates::Request>>,
+    repairs: Mutex<Vec<oneshot::Sender<crate::installation::Reply>>>,
     requests: Mutex<Vec<Request>>,
     replies: Mutex<Vec<Reply>>,
 }
@@ -60,7 +62,29 @@ impl Fixture {
         self.replies.lock().unwrap().remove(0).send(result).unwrap();
     }
 }
+pub fn install(choices: &mut Rc<catalogue::Runtime>) {
+    Rc::get_mut(choices).expect("before window").updates =
+        Some(crate::updates::Runtime::new(true, |request| {
+            platform().updates.lock().unwrap().push(request);
+        }));
+    Rc::get_mut(choices).expect("before window").installation = Some(
+        crate::installation::Runtime::new(r"C:\Program Files\FsTTY 测试".to_string(), |force| {
+            let (tx, rx) = oneshot::channel();
+            if force {
+                platform().repairs.lock().unwrap().push(tx);
+            } else {
+                assert!(tx
+                    .send(Err("Shortcut in use / 快捷方式被占用".into()))
+                    .is_ok());
+            }
+            rx
+        }),
+    );
+}
 enum Command {
+    Update(i32),
+    ScrollUpdates(bool),
+    Repair,
     ModeError(&'static str),
     Read,
     Settings(bool),
@@ -80,6 +104,9 @@ enum Command {
 }
 struct View {
     settings: bool,
+    repairing: bool,
+    issues: String,
+    restart: bool,
     page: i32,
     history: bool,
     opening: bool,
@@ -96,6 +123,12 @@ struct View {
     trigger: bool,
     offset: f32,
     check: bool,
+    update_busy: bool,
+    installing: bool,
+    update_verified: bool,
+    update_progress: String,
+    update_error: String,
+    update_title: String,
 }
 type Message = (Command, oneshot::Sender<View>);
 #[derive(Clone)]
@@ -105,10 +138,12 @@ pub struct Probe {
 }
 #[derive(Clone)]
 struct Driver(mpsc::SyncSender<Message>);
-struct Finish(Arc<AtomicBool>);
+struct Finish(Option<Arc<AtomicBool>>);
 impl Drop for Finish {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        if let Some(done) = self.0.take() {
+            done.store(true, Ordering::Release);
+        }
     }
 }
 impl Probe {
@@ -120,10 +155,13 @@ impl Probe {
             return;
         };
         match command {
+            Command::ScrollUpdates(show) => ui.invoke_show_updates(show),
+            Command::Update(action) => ui.global::<crate::UpdatePanel>().invoke_action(action),
             Command::ModeError(value) => ui.set_mode_error(value.into()),
             Command::Read => {}
             Command::Settings(v) => ui.invoke_settings_toggle(v),
             Command::About => ui.invoke_show_about(),
+            Command::Repair => ui.global::<crate::InstallationPanel>().invoke_repair(),
             Command::General => ui.invoke_show_general(),
             Command::Project => ui.invoke_about_project_open(),
             Command::Copy => ui.invoke_about_email_copy(),
@@ -151,7 +189,11 @@ impl Probe {
             Command::Theme(i) => ui.invoke_theme_change(i),
             Command::Language(i) => ui.invoke_general_language(i),
         }
+        let panel = ui.global::<crate::InstallationPanel>();
         let _ = tx.send(View {
+            repairing: panel.get_busy(),
+            issues: panel.get_issues().into(),
+            restart: panel.get_restart_agent(),
             settings: ui.get_settings_open(),
             page: ui.get_settings_page(),
             history: ui.get_about_history_open(),
@@ -177,6 +219,12 @@ impl Probe {
             trigger: ui.get_about_trigger_focused(),
             offset: ui.get_about_history_offset(),
             check: ui.get_about_check_enabled(),
+            update_busy: ui.global::<crate::UpdatePanel>().get_busy(),
+            installing: ui.global::<crate::UpdatePanel>().get_installing(),
+            update_verified: ui.global::<crate::UpdatePanel>().get_verified(),
+            update_progress: ui.global::<crate::UpdatePanel>().get_progress().into(),
+            update_error: ui.global::<crate::UpdatePanel>().get_error().into(),
+            update_title: ui.global::<crate::UpdatePanel>().get_title().into(),
         });
     }
 }
@@ -208,6 +256,116 @@ impl Drop for Blocker {
         let _ = std::fs::remove_dir(&self.0);
     }
 }
+fn next(action: crate::updates::Action) -> crate::updates::Request {
+    let f = platform();
+    let mut requests = f.updates.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = requests.remove(0);
+    assert_eq!(request.action, action);
+    request
+}
+fn offer() -> crate::updates::Outcome {
+    use fstty_core::models::{AppUpdateInfo, AppUpdateSource};
+    crate::updates::Outcome::Checked(Some(AppUpdateInfo {
+        version: "9.8.7".into(),
+        source: AppUpdateSource::GitHub,
+        date: None,
+        body: Some(
+            concat!(
+                "<!-- release-notes:zh-CN:start -->更新说明<!-- release-notes:zh-CN:end -->",
+                "<!-- release-notes:en-US:start -->Release notes<!-- release-notes:en-US:end -->"
+            )
+            .into(),
+        ),
+    }))
+}
+async fn updates(d: &Driver) -> io::Result<()> {
+    use crate::updates::{Action, Outcome as Reply, Package};
+    d.send(Command::Update(0)).await?;
+    assert!(next(Action::Automatic)
+        .reply
+        .send(Ok(Reply::Checked(None)))
+        .is_ok());
+    assert!(d.send(Command::Read).await?.check);
+    d.send(Command::Update(0)).await?;
+    d.send(Command::Update(0)).await?;
+    assert!(next(Action::Check).reply.send(Ok(offer())).is_ok());
+    assert!(d.send(Command::Read).await?.update_title.contains("9.8.7"));
+    assert!(!d.send(Command::Update(5)).await?.installing);
+    d.send(Command::Update(1)).await?;
+    let cancelled = next(Action::Download);
+    cancelled.progress.send_replace((4096, Some(8192)));
+    assert!(d
+        .send(Command::Read)
+        .await?
+        .update_progress
+        .contains("4 / 8"));
+    d.send(Command::Update(4)).await?;
+    assert!(cancelled
+        .reply
+        .send(Ok(Reply::Verified(Package::Probe(8192))))
+        .is_err());
+    d.send(Command::Update(1)).await?;
+    assert!(next(Action::Download)
+        .reply
+        .send(Err(
+            "Signature verification failed / 更新包签名验证失败".into()
+        ))
+        .is_ok());
+    let invalid = d.send(Command::Read).await?;
+    assert!(!invalid.update_verified && invalid.update_error.contains("Signature"));
+    d.send(Command::ScrollUpdates(true)).await?;
+    d.send(Command::Capture("update-invalid")).await?;
+    d.send(Command::Update(1)).await?;
+    let retry = next(Action::Download);
+    d.send(Command::General).await?;
+    assert!(retry
+        .reply
+        .send(Ok(Reply::Verified(Package::Probe(8192))))
+        .is_ok());
+    let v = d.send(Command::About).await?;
+    assert!(!v.update_busy && v.update_verified && v.update_error.is_empty());
+    assert!(v.update_title.contains("8 KiB"));
+    d.send(Command::ScrollUpdates(true)).await?;
+    d.send(Command::Capture("update-verified")).await?;
+    for reason in [
+        "Authorization cancelled / 已取消管理员授权",
+        "Installation cancelled / 应用更新已取消",
+    ] {
+        assert!(d.send(Command::Update(5)).await?.installing);
+        for action in [5, 4, 3, 1, 0] {
+            assert!(d.send(Command::Update(action)).await?.installing);
+        }
+        d.send(Command::Repair).await?;
+        assert!(platform().repairs.lock().unwrap().is_empty());
+        let request = next(Action::Install);
+        let job = request.install.unwrap();
+        assert!(matches!(job.package, Package::Probe(8192)));
+        job.saves.await.unwrap();
+        d.send(Command::Capture("update-authorizing")).await?;
+        assert!(request.reply.send(Err(reason.into())).is_ok());
+        let v = d.send(Command::Read).await?;
+        assert!(!v.installing && !v.update_busy && v.update_verified);
+        assert_eq!(v.update_error, reason);
+    }
+    d.send(Command::Capture("update-cancelled")).await?;
+    d.send(Command::ScrollUpdates(false)).await?;
+    d.send(Command::Update(3)).await?;
+    assert!(next(Action::Discard).reply.send(Ok(Reply::Cleared)).is_ok());
+    d.send(Command::Update(0)).await?;
+    assert!(next(Action::Check).reply.send(Ok(offer())).is_ok());
+    d.send(Command::Update(2)).await?;
+    assert!(next(Action::Ignore)
+        .reply
+        .send(Err("Save failed".into()))
+        .is_ok());
+    assert!(d.send(Command::Read).await?.update_title.contains("9.8.7"));
+    d.send(Command::Update(2)).await?;
+    assert!(next(Action::Ignore).reply.send(Ok(Reply::Cleared)).is_ok());
+    assert!(d.send(Command::Read).await?.check);
+    Ok(())
+}
+
 async fn scenario(d: Driver, g: Controller, a: Appearance, directory: PathBuf) -> io::Result<()> {
     let original = g.status().value;
     let en = original.language == Language::EnUs;
@@ -216,6 +374,31 @@ async fn scenario(d: Driver, g: Controller, a: Appearance, directory: PathBuf) -
     let v = d.send(Command::Read).await?;
     assert_eq!(v.page, 1);
     assert!(!v.check);
+    assert!(v.issues.contains("Shortcut in use") && !v.repairing);
+    d.send(Command::Resize(true)).await?;
+    d.send(Command::Capture("installation-error")).await?;
+    assert!(d.send(Command::Repair).await?.repairing);
+    d.send(Command::Repair).await?;
+    d.send(Command::General).await?;
+    assert_eq!(platform().repairs.lock().unwrap().len(), 1);
+    assert!(platform()
+        .repairs
+        .lock()
+        .unwrap()
+        .remove(0)
+        .send(Ok(fstty_backend::installation::InstallationStatus {
+            restart_agent: true,
+            ..Default::default()
+        }))
+        .is_ok());
+    d.send(Command::Read).await?;
+    d.send(Command::Repair).await?;
+    assert!(platform().repairs.lock().unwrap().is_empty());
+    let repaired = d.send(Command::About).await?;
+    assert!(repaired.restart && !repaired.repairing && repaired.issues.is_empty());
+    d.send(Command::Capture("installation-repaired")).await?;
+    updates(&d).await?;
+    d.send(Command::Resize(false)).await?;
     d.send(Command::ModeError(
         "Lightweight preparation failed / 轻量准备失败",
     ))
@@ -370,6 +553,28 @@ async fn scenario(d: Driver, g: Controller, a: Appearance, directory: PathBuf) -
     d.send(Command::Auto(original.auto_update)).await?;
     g.wait().await.map_err(io::Error::other)?;
     assert_eq!(platform().requests.lock().unwrap().len(), 4);
+
+    // Simulate only the Broker reply. The application must quit its own event
+    // loop through the production handoff path, with the CMD session still live.
+    use crate::updates::{Action, Outcome as Reply, Package};
+    d.send(Command::Update(0)).await?;
+    assert!(next(Action::Check).reply.send(Ok(offer())).is_ok());
+    d.send(Command::Read).await?;
+    d.send(Command::Update(1)).await?;
+    assert!(next(Action::Download)
+        .reply
+        .send(Ok(Reply::Verified(Package::Probe(8192))))
+        .is_ok());
+    assert!(d.send(Command::Read).await?.update_verified);
+    assert!(d.send(Command::Update(5)).await?.installing);
+    let request = next(Action::Install);
+    request
+        .install
+        .unwrap()
+        .saves
+        .await
+        .map_err(io::Error::other)?;
+    assert!(request.reply.send(Ok(Reply::Cleared)).is_ok());
     Ok(())
 }
 pub fn run(
@@ -404,8 +609,10 @@ pub fn run(
     let general = choices.general.clone();
     let state = appearance.controller.clone();
     let task = executor.spawn(async move {
-        let _finish = Finish(done);
-        scenario(Driver(tx), general, state, directory).await
+        let mut finish = Finish(Some(done));
+        scenario(Driver(tx), general, state, directory).await?;
+        finish.0 = None;
+        Ok::<(), io::Error>(())
     });
     let window = show_window(
         workspace.clone(),
@@ -422,6 +629,7 @@ pub fn run(
     executor.block_on(choices.general.wait())?;
     window?;
     result?;
+    assert!(choices.updates.as_ref().unwrap().exit_requested());
     let settings = host.settings()?;
     assert_eq!(settings.auto_update, original.auto_update);
     assert_eq!(settings.update_source, original.update_source);
@@ -429,6 +637,6 @@ pub fn run(
     assert!(Arc::ptr_eq(&screen, &terminal.screen().unwrap()));
     assert_eq!(generation, terminal.generation());
     executor.block_on(wait_text(&terminal, "FSTTY_ABOUT_BACKGROUND"))?;
-    println!("about: compiled bilingual page/history, real atomic settings failure/retry, inert bundled Markdown, 8 themes, logical focus, desktop error/single flight and same CMD screen passed; browser/clipboard mocked; no update checks or installation");
+    println!("about: bilingual history, settings failure/retry, 8 themes, focus and same CMD screen passed; installation retry and controlled updates (check, cancel, signature error, retry, dismiss, ignore, deployment exit request) passed; no real installation, update network, browser or clipboard access");
     Ok(())
 }

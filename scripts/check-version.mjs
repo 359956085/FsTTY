@@ -18,6 +18,10 @@ function readVersion(relativePath, pattern) {
   return match[1];
 }
 
+function lockedVersion(file, name) {
+  return readVersion(file, new RegExp(String.raw`\[\[package\]\]\s+name\s*=\s*"${name}"\s+version\s*=\s*"([^"]+)"`));
+}
+
 const packageLock = readJson("package-lock.json");
 const tauriConfig = readJson("src-tauri/tauri.conf.json");
 const versions = {
@@ -27,18 +31,17 @@ const versions = {
   cargo: readVersion("src-tauri/Cargo.toml", /^version\s*=\s*"([^"]+)"/m),
   broker: readVersion("src-tauri/broker/Cargo.toml", /^version\s*=\s*"([^"]+)"/m),
   network: readVersion("src-tauri/network/Cargo.toml", /^version\s*=\s*"([^"]+)"/m),
-  cargoLock: readVersion(
-    "src-tauri/Cargo.lock",
-    /\[\[package\]\]\s+name\s*=\s*"fstty"\s+version\s*=\s*"([^"]+)"/m,
-  ),
-  brokerLock: readVersion(
-    "src-tauri/Cargo.lock",
-    /\[\[package\]\]\s+name\s*=\s*"fstty-broker"\s+version\s*=\s*"([^"]+)"/m,
-  ),
-  networkLock: readVersion(
-    "src-tauri/Cargo.lock",
-    /\[\[package\]\]\s+name\s*=\s*"fstty-network"\s+version\s*=\s*"([^"]+)"/m,
-  ),
+  core: readVersion("src-tauri/core/Cargo.toml", /^version\s*=\s*"([^"]+)"/m),
+  native: readVersion("native/Cargo.toml", /^version\s*=\s*"([^"]+)"/m),
+  cargoLock: lockedVersion("src-tauri/Cargo.lock", "fstty"),
+  brokerLock: lockedVersion("src-tauri/Cargo.lock", "fstty-broker"),
+  networkLock: lockedVersion("src-tauri/Cargo.lock", "fstty-network"),
+  coreLock: lockedVersion("src-tauri/Cargo.lock", "fstty-core"),
+  nativeLock: lockedVersion("native/Cargo.lock", "fstty-native"),
+  nativeBackendLock: lockedVersion("native/Cargo.lock", "fstty"),
+  nativeBrokerLock: lockedVersion("native/Cargo.lock", "fstty-broker"),
+  nativeCoreLock: lockedVersion("native/Cargo.lock", "fstty-core"),
+  nativeNetworkLock: lockedVersion("native/Cargo.lock", "fstty-network"),
   tauri: tauriConfig.version,
 };
 

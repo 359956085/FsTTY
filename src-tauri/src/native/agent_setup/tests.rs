@@ -1,4 +1,13 @@
 use super::*;
+use crate::services::RuntimeServices;
+
+async fn perform(
+    state: RuntimeServices,
+    action: Action,
+    home: Option<PathBuf>,
+) -> Result<Outcome, AppError> {
+    perform_at(NativeHost::from_services(state), action, home).await
+}
 use fstty_core::agent_setup::{LocalAgentStepStatus as Step, LocalAgentTarget as Target};
 use std::fs;
 struct Directory(PathBuf);
@@ -101,7 +110,7 @@ async fn stdio_uses_only_validated_existing_runtime_and_preserves_user_configura
         .contains("<!-- fstty:begin -->"));
     let name = String::from_utf8(pointer).unwrap();
     fs::write(data.join("mcp-runtime").join(name.trim()), b"tampered").unwrap();
-    assert!(crate::mcp_runtime::prepared_launch(&data).is_err());
+    assert!(crate::mcp_runtime::prepared_launch(&data, None).is_err());
 }
 #[tokio::test]
 async fn http_enables_only_http_keeps_permissions_and_reports_partial_and_manual_results() {

@@ -26,5 +26,9 @@ uuid = { version = "1", features = ["v4"] }
 
 time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+fstty-broker = { path = "../src-tauri/broker" }
+
 [build-dependencies]
+embed-resource = "3"
 slint-build = "~1.19.0"

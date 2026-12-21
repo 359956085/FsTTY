@@ -61,20 +61,8 @@ fn repair_windows(app_data: &std::path::Path, force: bool) -> InstallationStatus
     {
         return result;
     }
-    match fstty_broker::installation::user_previous_directories() {
-        Ok(previous) => {
-            for path in previous {
-                if !fstty_broker::installation::same_path(&path, &record.directory)
-                    && !record
-                        .previous_directories
-                        .iter()
-                        .any(|old| fstty_broker::installation::same_path(old, &path))
-                {
-                    record.previous_directories.push(path);
-                }
-            }
-        }
-        Err(error) => result.issues.push(error),
+    if let Err(error) = include_previous_directories(&mut record) {
+        result.issues.push(error);
     }
     if let Err(error) = fstty_broker::installation::repair_user_autostart(&record) {
         result.issues.push(error);
@@ -103,6 +91,47 @@ fn repair_windows(app_data: &std::path::Path, force: bool) -> InstallationStatus
         }
     }
     result
+}
+
+#[cfg(windows)]
+pub(crate) fn include_previous_directories(
+    record: &mut fstty_broker::installation::Installation,
+) -> Result<(), String> {
+    use fstty_broker::installation::{same_path, user_previous_directories};
+    for path in user_previous_directories()? {
+        if !same_path(&path, &record.directory)
+            && !record
+                .previous_directories
+                .iter()
+                .any(|old| same_path(old, &path))
+        {
+            record.previous_directories.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn repair_native_entries(
+    record: &fstty_broker::installation::Installation,
+    autostart: &crate::services::AutostartService,
+) -> Vec<String> {
+    let mut record = record.clone();
+    if let Err(error) = include_previous_directories(&mut record) {
+        return vec![error];
+    }
+    let mut issues = Vec::new();
+    if let Err(error) = autostart.check_previous_registration(&record) {
+        issues.push(error.to_string());
+    }
+    if let Err(error) = repair_shortcuts(&record) {
+        issues.push(error);
+    }
+    issues.extend(crate::local_agent_setup::repair_installation_paths(
+        &record.previous_directories,
+        &record.directory,
+    ));
+    issues
 }
 
 #[cfg(windows)]

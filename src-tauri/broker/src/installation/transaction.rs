@@ -12,6 +12,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod recovery;
+#[cfg(test)]
+mod tests;
+
+use recovery::{recover_locked, RecoveryProof};
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
@@ -20,6 +26,8 @@ struct Journal {
     existing: [bool; 3],
     database: bool,
     registration: registry::Snapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof: Option<RecoveryProof>,
 }
 const NAMES: [&str; 3] = ["fstty.exe", "fstty-broker.exe", "uninstall.exe"];
 
@@ -44,46 +52,52 @@ fn authority() -> crate::Result<(PathBuf, File)> {
     Ok((state, lock))
 }
 fn atomic_json(path: &Path, value: &impl Serialize) -> crate::Result<()> {
-    let temporary = path.with_extension("pending");
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| "无法生成安装记录")?;
-    let mut file = File::create(&temporary).map_err(|_| "无法暂存安装记录")?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| "无法保存安装记录")?;
+    atomic_replace(path, &bytes, "安装记录")
+}
+
+fn atomic_replace(path: &Path, bytes: &[u8], label: &str) -> crate::Result<()> {
+    let temporary = path.with_extension(format!("{}.pending", uuid::Uuid::new_v4()));
+    let mut file = File::create_new(&temporary).map_err(|_| format!("无法暂存{label}"))?;
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    // 受保护父目录保证临时文件不能被普通用户替换。
-    if unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-            windows::wide(&temporary.to_string_lossy()).as_ptr(),
-            windows::wide(&path.to_string_lossy()).as_ptr(),
-            windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
-                | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err("无法提交安装记录".into());
+    // 只删除本次创建的临时文件。目标被占用时，保留原文件和其他事务的材料。
+    let result = written
+        .map_err(|_| format!("无法保存{label}"))
+        .and_then(|_| {
+            if unsafe {
+                windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+                    windows::wide(&temporary.to_string_lossy()).as_ptr(),
+                    windows::wide(&path.to_string_lossy()).as_ptr(),
+                    windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
+                        | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
+                )
+            } == 0
+            {
+                return Err(format!(
+                    "无法提交{label}，{}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(())
+        });
+    if let Err(error) = result {
+        if let Err(cleanup) = fs::remove_file(&temporary) {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!(
+                    "{error}，暂存文件清理失败 {} ({cleanup})",
+                    temporary.display()
+                ));
+            }
+        }
+        return Err(error);
     }
     Ok(())
 }
+
 fn install_update_helper(bytes: &[u8]) -> crate::Result<()> {
     let target = windows::update_helper()?;
-    let temporary = target.with_extension(format!("{}.pending", uuid::Uuid::new_v4()));
-    let mut file = File::create(&temporary).map_err(|_| "无法暂存更新助手")?;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| "无法保存更新助手")?;
-    drop(file);
-    if unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-            windows::wide(&temporary.to_string_lossy()).as_ptr(),
-            windows::wide(&target.to_string_lossy()).as_ptr(),
-            windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
-                | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err("无法安装更新助手，请查看后台安装日志".into());
-    }
+    atomic_replace(&target, bytes, "更新助手")?;
     crate::paths::verify(&target, "", false)
 }
 fn backup(state: &Path, index: usize, bytes: &[u8]) -> crate::Result<()> {
@@ -93,17 +107,24 @@ fn backup(state: &Path, index: usize, bytes: &[u8]) -> crate::Result<()> {
         .and_then(|_| file.sync_all())
         .map_err(|_| "无法提交旧程序备份".into())
 }
-fn cleanup(state: &Path) -> crate::Result<()> {
-    for name in [
-        "transaction.json",
-        "rollback-0.bin",
-        "rollback-1.bin",
-        "rollback-2.bin",
-    ] {
-        let path = state.join(name);
-        if path.exists() {
-            fs::remove_file(path).map_err(|_| "升级成功，但恢复材料清理失败，请重试修复安装")?;
-        }
+fn remove_material(path: &Path) -> crate::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("恢复材料清理失败，请重试修复安装".into()),
+    }
+}
+fn cleanup(state: &Path, committed: bool) -> crate::Result<()> {
+    // 回滚完成后先解除重试标记。已提交的事务可保留标记，供下次继续清理。
+    let journal = state.join("transaction.json");
+    if !committed {
+        remove_material(&journal)?;
+    }
+    for index in 0..NAMES.len() {
+        remove_material(&state.join(format!("rollback-{index}.bin")))?;
+    }
+    if committed {
+        remove_material(&journal)?;
     }
     Ok(())
 }
@@ -147,52 +168,10 @@ fn service_command(command: &str) -> crate::Result<()> {
     }
 }
 
-fn recover_locked(state: &Path) -> crate::Result<()> {
-    let path = state.join("transaction.json");
-    if !path.exists() {
-        return Ok(());
-    }
-    let journal: Journal =
-        serde_json::from_slice(&fs::read(&path).map_err(|_| "无法读取恢复记录")?)
-            .map_err(|_| "恢复记录损坏，请保留材料并修复安装")?;
-    if let Some(old) = &journal.old {
-        old.validate()?;
-    }
-    windows::stop(false)?;
-    let desktop = DirectoryLock::open(&journal.target, false)?;
-    let service = DirectoryLock::open(&super::protected_directory()?, false)?;
-    for (index, name) in NAMES.iter().enumerate() {
-        let directory = if index == 0 { &desktop } else { &service };
-        if journal.existing[index] {
-            let mut target = directory.file(name)?;
-            target.replace(
-                &fs::read(state.join(format!("rollback-{index}.bin")))
-                    .map_err(|_| "缺少旧程序恢复材料")?,
-            )?;
-        } else {
-            directory.file_for_delete(name)?.delete()?;
-        }
-    }
-    if journal.existing[1] {
-        service_command(if journal.database {
-            "--restore-upgrade"
-        } else {
-            "--install"
-        })?;
-        health()?;
-    } else {
-        windows::stop(true)?;
-    }
-    if let Some(old) = journal.old {
-        atomic_json(&state.join("active.json"), &old)?;
-        registry::register(&old)?;
-    } else {
-        if state.join("active.json").exists() {
-            fs::remove_file(state.join("active.json")).map_err(|_| "无法恢复旧安装状态")?;
-        }
-        registry::restore(&journal.registration)?;
-    }
-    cleanup(state)
+fn finish_commit(state: &Path, launch: impl FnOnce() -> crate::Result<()>) -> crate::Result<()> {
+    let cleaned = cleanup(state, true);
+    launch().map_err(|error| format!("[committed_launch] 安装已提交，桌面启动失败：{error}"))?;
+    cleaned.map_err(|error| format!("[committed_cleanup] 安装已提交，{error}"))
 }
 
 pub fn recover() -> crate::Result<()> {
@@ -248,6 +227,15 @@ pub fn deploy_with_operation(
     result
 }
 
+/// Check package metadata only. Deployment still requires protected staging and caller validation.
+pub fn validate_desktop_payload(path: &Path) -> crate::Result<()> {
+    let (product, version) = files::product(path)?;
+    if product != "FsTTY" || !same_version(&version, env!("CARGO_PKG_VERSION")) {
+        return Err("桌面与服务安装包版本不匹配".into());
+    }
+    Ok(())
+}
+
 fn deploy_inner(
     directory: &Path,
     caller: super::CallerContext,
@@ -277,10 +265,7 @@ fn deploy_inner(
     if files::same_path(staging, &super::protected_directory()?) {
         return Err("必须从安装包的独立受保护暂存目录部署".into());
     }
-    let (product, version) = files::product(&staging.join("fstty.exe"))?;
-    if product != "FsTTY" || !same_version(&version, env!("CARGO_PKG_VERSION")) {
-        return Err("桌面与服务安装包版本不匹配".into());
-    }
+    validate_desktop_payload(&staging.join("fstty.exe"))?;
     if let Some(old) = &old {
         if version_numbers(&old.version)? > version_numbers(env!("CARGO_PKG_VERSION"))? {
             return Err("已安装版本更新，拒绝降级".into());
@@ -308,26 +293,47 @@ fn deploy_inner(
     }
     let mut close_paths = previous.clone();
     close_paths.push(directory.to_path_buf());
-    close_desktops(&close_paths, !update)?;
+    let record = Installation {
+        schema: 1,
+        directory: directory.to_path_buf(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        sha256: format!("{:x}", Sha256::digest(&payloads[0])),
+        generation: uuid::Uuid::new_v4().to_string(),
+        files: vec!["fstty.exe".into()],
+        previous_directories: previous,
+    };
+    record.validate()?;
+    let registration = registry::snapshot()?;
+    if update {
+        super::desktop_shutdown::close_update(&close_paths, &caller.process)?;
+    } else {
+        close_desktops(&close_paths, true)?;
+    }
     let service = DirectoryLock::open(&super::protected_directory()?, false)?;
-    let mut application = desktop.file("fstty.exe")?;
+    // 原子替换和恢复都需要删除旧目录项。停服务前先锁定非服务程序，
+    // 保持到替换开始，避免读共享占用导致写入和随后的还原一起失败。
+    let mut application = desktop.file_for_delete("fstty.exe")?;
+    let uninstaller = service.file_for_delete("uninstall.exe")?;
     if application.existed {
         let (name, _) = files::product(&directory.join("fstty.exe"))?;
         if !name.eq_ignore_ascii_case("FsTTY") {
             return Err("存在其他产品的 fstty.exe，拒绝覆盖".into());
         }
     }
-    let database = windows::data_dir()?.join("credentials.v1.db").exists();
     let was_running = windows::service_pid().is_ok();
-    windows::prepare_upgrade()?;
+    let database = windows::prepare_upgrade_backup()?;
     let result = (|| {
-        let mut broker = service.file("fstty-broker.exe")?;
-        let mut uninstaller = service.file("uninstall.exe")?;
+        let mut broker = service.file_for_delete("fstty-broker.exe")?;
+        let mut uninstaller = uninstaller;
         let mut targets = [&mut application, &mut broker, &mut uninstaller];
         let existing = [targets[0].existed, targets[1].existed, targets[2].existed];
+        let mut files = [String::new(), String::new(), String::new()];
         for (index, target) in targets.iter_mut().enumerate() {
-            backup(&state, index, &target.bytes()?)?;
+            let bytes = target.bytes()?;
+            backup(&state, index, &bytes)?;
+            files[index] = format!("{:x}", Sha256::digest(&bytes));
         }
+        let database_hash = database.then(recovery::database_digest).transpose()?;
         atomic_json(
             &state.join("transaction.json"),
             &Journal {
@@ -335,7 +341,12 @@ fn deploy_inner(
                 target: directory.to_path_buf(),
                 existing,
                 database,
-                registration: registry::snapshot(),
+                registration,
+                proof: Some(RecoveryProof {
+                    next: record.clone(),
+                    files,
+                    database: database_hash,
+                }),
             },
         )?;
         for (target, payload) in targets.iter_mut().zip(&payloads) {
@@ -346,16 +357,6 @@ fn deploy_inner(
         service_command("--install")?;
         health()?;
         install_update_helper(&payloads[1])?;
-        let record = Installation {
-            schema: 1,
-            directory: directory.to_path_buf(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            sha256: format!("{:x}", Sha256::digest(&payloads[0])),
-            generation: uuid::Uuid::new_v4().to_string(),
-            files: vec!["fstty.exe".into()],
-            previous_directories: previous,
-        };
-        record.validate()?;
         registry::register(&record)?;
         atomic_json(&state.join("active.json"), &record)?;
         Ok(())
@@ -363,7 +364,10 @@ fn deploy_inner(
     drop(application);
     drop(desktop);
     if let Err(error) = result {
-        if state.join("transaction.json").exists() {
+        if state.join("transaction.json").try_exists().map_err(|_| {
+            *rollback = "failed";
+            format!("{error}；无法检查恢复记录，请重新运行安装包")
+        })? {
             if let Err(restore) = recover_locked(&state) {
                 *rollback = "failed";
                 return Err(format!(
@@ -381,11 +385,12 @@ fn deploy_inner(
         return Err(error);
     }
     // 清理失败不回滚已经通过验证并提交的安装。
-    cleanup(&state)?;
-    if update {
-        super::launch_with_token(&super::read()?.ok_or("缺少安装记录")?, &caller.token)?;
-    }
-    Ok(())
+    finish_commit(&state, || {
+        if update {
+            super::launch_with_token(&record, &caller.token)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn uninstall() -> crate::Result<()> {

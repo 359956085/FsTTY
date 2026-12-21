@@ -20,6 +20,8 @@ mod session_service;
 mod session_structure;
 mod settings_service;
 mod transfer_job_service;
+#[cfg(any(windows, feature = "tauri-ui"))]
+pub(crate) mod update_policy;
 
 #[cfg(feature = "tauri-ui")]
 pub use app_update_service::AppUpdateService;

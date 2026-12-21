@@ -7,6 +7,9 @@
     "dev": "vite --host 127.0.0.1 --port 1430",
     "build": "tsc && vite build",
     "build:broker": "node scripts/build-broker.mjs",
+    "build:native-payloads": "npm run check:version && node scripts/native-installer.mjs --build",
+    "prepare:native-sandbox": "npm run build:native-payloads -- debug && node scripts/native-sandbox.mjs",
+    "prepare:native-installer": "npm run check:version && node scripts/native-installer.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
@@ -15,6 +18,7 @@
     "verify": "npm run check:version && npm run typecheck && npm run lint && npm run test",
     "verify:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && rustfmt --edition 2021 --check src-tauri/src/tauri_app.rs && node scripts/check-backend-boundary.mjs && cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --lib --locked -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --locked -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked",
     "verify:all": "npm run verify && npm run build && npm run verify:rust",
+    "verify:native": "npm run check:version && node scripts/check-backend-boundary.mjs --native && cargo fmt --manifest-path native/Cargo.toml --all -- --check && node scripts/native-desktop.mjs clippy && node scripts/native-desktop.mjs test && cargo check --manifest-path native/Cargo.toml --locked --no-default-features",
     "tauri": "tauri"
   },
   "dependencies": {

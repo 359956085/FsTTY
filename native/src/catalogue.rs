@@ -34,6 +34,8 @@ impl fstty_core::desktop_actions::Platform for DesktopPlatform {
     }
 }
 pub struct Runtime {
+    pub installation: Option<Rc<crate::installation::Runtime>>,
+    pub updates: Option<Rc<crate::updates::Runtime>>,
     pub window: crate::window_preferences::Runtime,
     pub layout: crate::workspace_state::Runtime,
     pub history: crate::history::Runtime,
@@ -67,6 +69,12 @@ struct State {
     english: bool,
 }
 impl Runtime {
+    pub fn installing_update(&self) -> bool {
+        self.updates
+            .as_ref()
+            .is_some_and(|updates| updates.installing())
+    }
+
     pub fn refresh_credentials(&self) {
         let s = self.credentials.status();
         if !s.busy
@@ -127,6 +135,8 @@ impl Runtime {
             executor.clone(),
         );
         Ok(Rc::new(Self {
+            installation: crate::installation::Runtime::installed(host, executor.clone()),
+            updates: crate::updates::Runtime::installed(host, executor.clone()),
             window: crate::window_preferences::Runtime::new(host.clone(), executor.clone()),
             layout: crate::workspace_state::Runtime::new(host.clone(), executor.clone()),
             history: crate::history::Runtime::new(host.clone(), executor.clone()),

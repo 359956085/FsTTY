@@ -28,6 +28,7 @@ mod host;
 #[cfg(feature = "sdk-next")]
 mod input_probe;
 mod input_state;
+mod installation;
 mod lifecycle;
 mod lifecycle_probe;
 mod management_probe;
@@ -59,6 +60,7 @@ mod ssh_probe;
 mod startup;
 mod startup_probe;
 mod tab_strip_probe;
+mod updates;
 mod window_preferences;
 mod workspace_menu;
 mod workspace_probe;
@@ -405,7 +407,40 @@ fn show_window(
         choices.desktop.clone(),
     );
     let startup_ui = startup::Ui::new(&ui, choices.startup.clone());
+    if let Some(installation) = &choices.installation {
+        installation.attach(&ui);
+    }
     let about_ui = about::Ui::new(&ui, choices.general.clone(), choices.desktop.clone());
+    if let Some(updates) = &choices.updates {
+        let choices = choices.clone();
+        let workspace = workspace.clone();
+        let appearance = appearance.clone();
+        let shortcuts = shortcuts.clone();
+        updates.attach(&ui, move |ui| {
+            if choices.sessions.status().busy
+                || choices.credentials.status().busy
+                || choices.desktop.status().busy
+                || ui.get_shortcuts_saving()
+            {
+                ui.invoke_app_notice(
+                    "Finish the current operation first / 请先完成当前操作".into(),
+                );
+                return None;
+            }
+            if preferences::parse_size(&ui.get_settings_size_text()).is_err() {
+                ui.invoke_app_notice("Invalid terminal font size / 请先修正终端字号".into());
+                return None;
+            }
+            ui.invoke_size_commit(ui.get_settings_size_text());
+            choices.window.observe(ui, true);
+            choices.layout.observe(ui, &workspace, true);
+            Some(Box::pin(lifecycle::pending_writes(
+                &choices,
+                &appearance,
+                &shortcuts,
+            )))
+        });
+    }
     let language = choices.general.status().value.language;
     let settings_ui =
         preferences::Ui::new(&ui, appearance.clone(), shortcuts.clone(), language.clone());
@@ -546,6 +581,9 @@ fn show_window(
         let agent = agent_ui.clone();
         let save = appearance.controller.clone();
         Rc::new(move |ui, code, m, repeat, composing| {
+            if ui.global::<UpdatePanel>().get_installing() {
+                return true;
+            }
             if agent.key(ui, code, m, repeat, composing) {
                 return true;
             }
@@ -639,9 +677,11 @@ fn show_window(
     let desktop_operations = choices.desktop.clone();
     let session_operations = choices.sessions.clone();
     let credential_operations = choices.credentials.clone();
+    let update_operations = choices.updates.clone();
     let mode = lifecycle.clone();
     ui.window().on_close_requested(move || {
-        if session_operations.status().busy
+        if update_operations.as_ref().is_some_and(|u| u.installing())
+            || session_operations.status().busy
             || desktop_operations.status().busy
             || credential_operations.status().busy
         {
@@ -937,6 +977,21 @@ fn show_window(
         }
         credentials_ui.sync(&ui);
         about_ui.sync(&ui);
+        if let Some(updates) = &probe_choices.updates {
+            updates.poll(&ui);
+            if updates.exit_requested() {
+                // The deployment tool retained the caller token and now waits for
+                // this process. Use the normal shutdown path, including file jobs.
+                if let Some(mode) = &lifecycle_ui {
+                    mode.runtime().exit();
+                } else {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+        }
+        if let Some(installation) = &probe_choices.installation {
+            installation.poll(&ui);
+        }
         if let Some(probe) = &about_probe {
             probe.tick(&ui, &keyboard);
         }
@@ -1467,21 +1522,59 @@ async fn smoke_local(workspace: &Workspace) -> io::Result<()> {
 
 mod runtime_probe;
 
+struct DesktopLaunch<'a> {
+    args: &'a [String],
+    instance: Rc<fstty_backend::native::DesktopInstance>,
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    use fstty_backend::ProcessEntry;
     let args: Vec<String> = std::env::args().collect();
-    if args
-        .get(1)
-        .is_some_and(|value| value == "--local-terminal-host")
-    {
-        fstty_backend::run_local_terminal_host(&args[2..]).map_err(io::Error::other)?;
-        return Ok(());
+    match ProcessEntry::from_args(&args[1..]) {
+        ProcessEntry::LocalTerminalHost(tail) => {
+            return fstty_backend::run_local_terminal_host(tail).map_err(Into::into);
+        }
+        // Legacy NSIS checks only the exit code. Slint does not require WebView2.
+        #[cfg(windows)]
+        ProcessEntry::InstallerProbe => return Ok(()),
+        ProcessEntry::McpStdio => {
+            // The production service resolves its own profile and verifies the installed
+            // runtime. Never silently ignore a request for an isolated test profile.
+            if args[1..].iter().any(|arg| {
+                matches!(arg.as_str(), "--data-dir" | "--probe-git-root")
+                    || arg.starts_with("--smoke-")
+            }) {
+                return Err("--mcp-stdio cannot be combined with native acceptance options".into());
+            }
+            return fstty_backend::run_mcp_stdio().map_err(Into::into);
+        }
+        ProcessEntry::Desktop => {}
     }
     runtime_probe::configure(&args)?;
-    let directory = args
-        .windows(2)
-        .find(|pair| pair[0] == "--data-dir")
-        .map(|pair| PathBuf::from(&pair[1]))
-        .ok_or("--data-dir must name an isolated acceptance directory")?;
+    // Only the registered, argument-free desktop can use the current user's store.
+    // Explicit profiles, smoke tests and renamed preview copies stay isolated.
+    let installed = if args.len() == 1 {
+        fstty_backend::native::InstalledDesktop::current()?
+    } else {
+        None
+    };
+    let directory = match &installed {
+        Some(desktop) => desktop.data_directory().to_owned(),
+        None => args
+            .windows(2)
+            .find(|pair| pair[0] == "--data-dir")
+            .filter(|pair| !pair[1].is_empty() && !pair[1].starts_with("--"))
+            .map(|pair| PathBuf::from(&pair[1]))
+            .ok_or("--data-dir must name an isolated acceptance directory")?,
+    };
+    // No settings writes, HTTP listener, host or Slint initialization in a secondary.
+    // Keep the original handle here until the workers and stores have shut down.
+    let diagnostic = args.iter().any(|a| a.starts_with("--smoke-"));
+    let Some(primary) = fstty_backend::native::DesktopInstance::acquire(&directory, diagnostic)?
+    else {
+        return Ok(());
+    };
+    let instance = Rc::new(primary);
     if args.iter().any(|argument| {
         argument == "--smoke-file-lightweight-en"
             || argument == "--smoke-file-drop-en"
@@ -1526,7 +1619,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .set_language(fstty_core::models::Language::EnUs)?;
     }
     let executor = tokio::runtime::Runtime::new()?;
-    let host = NativeHost::new(directory)?;
+    let host = match installed {
+        Some(desktop) => desktop.open_host()?,
+        None => NativeHost::new(directory)?,
+    };
     if let Err(error) = executor.block_on(host.start_mcp_http()) {
         eprintln!("MCP HTTP startup failed: {error}");
     }
@@ -1609,6 +1705,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     if args
         .iter()
+        .any(|a| a == "--smoke-about" || a == "--smoke-about-en")
+    {
+        about_probe::install(&mut choices);
+    }
+    if args
+        .iter()
         .any(|a| a == "--smoke-mcp-transport" || a == "--smoke-mcp-transport-en")
     {
         mcp_transport_probe::install(&mut choices, executor.handle().clone());
@@ -1636,22 +1738,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             appearance.clone(),
             shortcuts.clone(),
             choices.clone(),
-            &args,
+            DesktopLaunch {
+                args: &args,
+                instance: instance.clone(),
+            },
         )
     };
+    let update_exit = choices.updates.as_ref().is_some_and(|u| u.exit_requested());
     executor.block_on(choices.files.edits.shutdown());
     executor.block_on(choices.credentials.shutdown());
     executor.block_on(choices.agent_setup.shutdown());
+    if let Some(updates) = &choices.updates {
+        executor.block_on(updates.shutdown());
+    }
+    if let Some(installation) = &choices.installation {
+        executor.block_on(installation.shutdown());
+    }
     executor.block_on(choices.desktop.shutdown());
     executor.block_on(choices.mcp_transport.shutdown());
     executor.block_on(choices.history.management.shutdown());
     if let Some(error) = choices.history.management.status().error {
         host.report_terminal_error("history management", &error.to_string());
     }
-    if let Err(error) = executor.block_on(choices.window.shutdown()) {
+    let window_save = executor.block_on(choices.window.shutdown());
+    if let Err(error) = &window_save {
         host.report_terminal_error("window preferences", &error.to_string());
     }
-    if let Err(error) = executor.block_on(choices.layout.shutdown()) {
+    let layout_save = executor.block_on(choices.layout.shutdown());
+    if let Err(error) = &layout_save {
         host.report_terminal_error("workspace layout", &error.to_string());
     }
     let session_save = executor.block_on(choices.sessions.shutdown());
@@ -1670,6 +1784,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     executor.shutdown_timeout(Duration::from_secs(3));
     result?;
     cleanup?;
+    if update_exit {
+        window_save?;
+        layout_save?;
+    }
     preferences?;
     shortcut_save?;
     catalogue_save?;
@@ -1684,8 +1802,9 @@ fn desktop(
     appearance: appearance::Runtime,
     shortcuts: fstty_core::shortcuts::Controller,
     choices: Rc<catalogue::Runtime>,
-    args: &[String],
+    launch: DesktopLaunch<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let args = launch.args;
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .with_winit_custom_application_handler(files::local_drop::Handler)
@@ -1765,7 +1884,15 @@ fn desktop(
         .iter()
         .any(|a| a == "--smoke-lightweight" || a == "--smoke-lightweight-en")
     {
-        return lifecycle_probe::run(executor, host, workspace, choices, appearance, shortcuts);
+        return lifecycle_probe::run(
+            executor,
+            host,
+            workspace,
+            choices,
+            appearance,
+            shortcuts,
+            launch.instance,
+        );
     }
     if args
         .iter()
@@ -1948,7 +2075,14 @@ fn desktop(
             choices.clone(),
             executor.handle().clone(),
         )?;
-        return lifecycle::run_windows(workspace, choices, appearance, shortcuts, mode, None);
+        return lifecycle::run_windows(
+            workspace,
+            choices,
+            appearance,
+            shortcuts,
+            mode.with_instance(launch.instance),
+            None,
+        );
     }
     let duration = if rebind {
         Some(Duration::from_secs(2))

@@ -22,7 +22,7 @@ pub mod services;
 mod terminal_events;
 #[cfg(all(windows, feature = "tauri-ui"))]
 pub(crate) use entry::show_gui_error;
-pub use entry::{run_local_terminal_host, run_mcp_stdio};
+pub use entry::{run_local_terminal_host, run_mcp_stdio, ProcessEntry};
 pub use event_sink::EventSink;
 pub use services::RuntimeServices;
 

@@ -14,7 +14,7 @@ FsTTY 持有会话资料、安全与进程边界、设置、文件任务、命�
 | M1 | 外部字节通道、关闭等待和最小原生链路已接通；SDK alpha.3 配套已发布，原生矩阵仍未收齐 | 四类终端、重绑、任务收尾和失败场景 |
 | M2 | 业务核心已脱离 Tauri；终端工作区、外观／快捷键／历史和轻量恢复已接通，正在收尾缺陷与原生验收 | 应用核心脱离 Tauri、完整终端工作区 |
 | M3 | 文件传输、权限、设备、设置及 MCP／Agent 页面已接通；目录导航、新建、重命名、批量删除、单项移动、远端拖动移动及本地拖入上传已接通；文件任务接回已通过受控窗口验收，继续核对真实 SSH 与原生交互 | 文件管理、全部设置、历史、设备与 MCP 页面 |
-| M4 | 待实施 | 原生桌面能力、升级事务及发布入口切换 |
+| M4 | 已接通非图形入口、Windows 单实例唤回、普通／轻量恢复、开机自启、安装入口修复、STDIO 运行时准备、更新检查、下载验签、Broker 暂存与安装授权、升级退出通知、安装事务恢复、原生桌面产品识别及原生 NSIS 输入准备，尚未切换生产入口 | 隔离安装、签名升级和失败恢复实机验收及发布入口切换 |
 
 ## 当前 M3 功能核对（2026-12-20）
 
@@ -29,6 +29,128 @@ FsTTY 持有会话资料、安全与进程边界、设置、文件任务、命�
 | MCP 与 Agent | 权限、策略、传输、客户端配置和指南／一键配置已接入；真实 Broker、系统剪贴板及外部客户端重启连接仍待验收 |
 | 原生集成 | 多页面已有真实 Slint 消息循环与 CMD 保留回归；轻量重建已覆盖受控文件任务，右栏宽度及展开偏好、三列文件列宽和历史弹窗宽高已接入独立布局文件。远端文件和目录支持慢速二次单击名称进入行内编辑，远端列表和本地上传列表按文件时间点显示本地时间。物理键鼠／微软拼音／跨屏 DPI 仍待验收 |
 | M4 边界 | 生产入口、正式 STDIO 运行时准备、自启写入、安装、签名及更新执行继续留在 M4；主入口未切换 |
+
+## M4 文件占用与部署失败恢复（2026-12-21）
+
+- 基线为上一节原生 Windows x64 Debug 包，版本仍为 2.1.0，SDK 仍为 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。未切换生产入口。
+- **旧包复现**　在全新离线 Windows Sandbox 首次安装后，以只共享读取的句柄占用桌面文件。旧逻辑允许只读打开，替换和恢复均在删除目录项时失败。实测 Broker 停止，留下事务日志和三份备份。释放占用后调用受保护暂存副本的 `--recover-installation`，退出码 0，服务恢复运行，原代次不变，事务日志消失。随后占用更新助手，旧包回滚成功但遗留 18,488,320 字节的更新助手暂存文件。
+- **修复**　安装与恢复统一使用 `file_for_delete`。在停服务前检查并锁定桌面和卸载器，停服务后锁定 Broker，三者全部可替换才开始备份程序、写事务和替换。共享冲突记录 `target_busy`。安装记录和更新助手共用原子写入，按次独占创建临时文件，写入、刷盘或替换失败时只清理本次文件，清理失败保留报错。
+- **复测方法**　运行 `npm run prepare:native-sandbox` 并打开生成的 `verify.wsb`。来宾首次安装后，`scripts/test-native-sandbox.ps1` 在 Program Files 下新建受保护暂存目录，校验程序副本，用真实 Broker 的 `--deploy-desktop` 更新路径逐次制造占用。每次通过独立操作 ID 查询安装日志，在锁释放前核对退出码、服务身份、注册表、安装记录和四份程序的哈希、事务文件及临时文件。此环节不操作 NSIS 出错弹窗。
+- **第二台全新沙盒**　桌面、卸载器占用时均在停止服务前拒绝部署。Broker 占用时恢复原服务。更新助手占用时已进入事务，自动回滚成功。四次失败后服务均为 Running，原代次与哈希不变，检查范围内无残留。解除占用后实跑 NSIS 同版本覆盖和 `/UPDATE`，两次均产生新代次，Slint 桌面自动启动，第二实例正常退出，主窗口仍响应。两台沙盒均已关闭。
+- **自动检查**　Broker 安装专项 50 项通过。首次全量检查发现新增测试有多余复制，修正后 `npm run verify:all` 前端 947 项、Rust 871 项通过，11 项忽略。`npm run verify:native` 通过 112 项单测和 6 项进程测试，`npm run check:release` 通过。
+- **材料**　项目外目录 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-recovery-1797864489105`。旧包复现记录在 `fstty-native-sandbox-84a39J/report`，修复后报告在 `fixed/fstty-native-sandbox-ZGIgfR/report/stages.log`。独立复测目录 `fstty-native-sandbox-WNLrJT` 已校验清单一致。未签名 Debug 包 24,999,201 字节，SHA-256 为 `ca84b83146b7a56a8dd18eb274b77b5d5ec5cf6e461250bf88f65a0242206815`。
+- **仍待验收**　旧版签名升级及跨版本回滚、真实用户数据和凭据兼容、UAC 交互与取消、卸载和跨屏 DPI。本轮使用同版本来宾数据，未操作宿主安装。
+
+## M4 原生安装包与干净系统验收（2026-12-21）
+
+- FsTTY 2.1.0 保持 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`），生产入口与签名发布流程未切换。
+- **实机发现**　普通 Debug 桌面与 Broker 均导入 `VCRUNTIME140.dll`。第一台 Windows Sandbox 缺少该文件，安装停在候选探测，单独运行 Broker 得到 `0xC0000135`。新增 `scripts/windows-runtime.mjs`，复用原 Broker 打包时的静态 CRT 参数。两份安装程序在独立的 `native/target/installer/x86_64-pc-windows-msvc` 下构建，复核直接依赖均无 VCRUNTIME 和 MSVCP14。普通开发构建不变。
+- **构建**　以下命令取代下节的普通 target 路径。先运行 `npm run build:native-payloads -- debug`，再用 `npm run prepare:native-installer -- debug` 单独准备安装输入。两个命令均支持 release。只需沙盒目录时，直接运行 `npm run prepare:native-sandbox` 完成 Debug 构建、校验、编译及整理。需 Windows x64 MSVC、pwsh、Cargo 及 Tauri 工具目录中的 NSIS。准备命令不启动安装器或沙盒。
+- **隔离**　新增 `scripts/native-sandbox.mjs`、`scripts/test-native-sandbox.ps1` 和 `scripts/native-sandbox.test.mjs`。两个 WSB 均禁网、禁剪贴板，只读映射 payload。保持生成目录原路径，双击 `manual.wsb` 在来宾中打开已校验的本地副本所在目录。`verify.wsb` 另映射独立可写 report，使用来宾临时目录并拒绝复用已有 stages.log。每次重新准备可获得全新目录。摘要清单覆盖安装包、脚本、版本清单和 8 份许可材料，不能代替发布签名。
+- **实测**　第二、第三台全新 Windows Sandbox 均通过首次静默安装、同版本原位覆盖和 `/UPDATE`。每轮核对安装代次、版本、程序哈希、服务运行身份、更新助手、卸载登记、事务收尾和旧安装器探测。最终脚本确认更新后自动启动的 Slint 窗口可响应，第二次启动退出码为 0，原进程 PID 7936 保持。三台沙盒均已关闭，宿主未执行安装。
+- **回归**　安装专项 18 项通过。首次全量运行更新历史焦点用例超时，单文件 9 项通过，原样重跑 `npm run verify:all` 前端 947 项通过、Rust 869 项通过及 11 项忽略。`npm run verify:native` 通过 112 项单测及 6 项进程测试，`npm run check:release` 通过。
+- **记录**　项目外目录 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-sandbox-1797859153573` 下，`fstty-native-sandbox-FwAPFv/report/stages.log` 是最终报告，`fstty-native-sandbox-WHmKwg` 是同清单独立测试包。未签名 Windows x64 Debug 安装包 25,029,646 字节，SHA-256 为 `e14b7d1cf1b1a1ef8c6e8bc03e799dd0c696c12d6aeabce4c01c68a80442a23b`。
+- **待验收**　旧版签名升级、原用户数据和凭据兼容、文件占用与失败回滚、交互式 UAC 及取消、卸载与跨屏 DPI。本轮同版本更新仅覆盖安装器部署及重启，未经过线上下载与验签。
+
+## M4 原生安装输入与 NSIS 分支（2026-12-21）
+
+- FsTTY 2.1.0，SDK 仍为 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `scripts/native-installer.mjs` 和 `scripts/native-installer.test.mjs`。原有 Tauri 打包入口及发布流程保留。
+- Windows x64 使用 `cargo build --locked --manifest-path native/Cargo.toml` 和 `cargo build --locked --manifest-path src-tauri/Cargo.toml -p fstty-broker --bin fstty-broker` 准备 Debug 程序，再运行 `npm run prepare:native-installer -- debug`。Release 时两个构建均增加 `--release` 并把最后的 profile 改成 `release`。使用默认 target 路径，准备命令只读取现成产物，不负责重编译、签名、安装或发布。
+- 在系统临时目录新建独立输入目录，检查两份副本的 x64 PE 类型、产品名、原始文件名、完整版本和四段数字版本。生成相对路径的 `installer.nsi` 和六个输入文件的 `inputs.json` 摘要清单。清单用于比对构建输入，不能替代签名、来源校验或部署授权。
+- 仅原生脚本定义 `FSTTY_NATIVE_DESKTOP`，从同目录取 Broker，省略 Tauri 插件目录、WebView2 探测和安装。继续复用向导、提权、候选目录检查、部署、启动、更新与卸载逻辑。旧安装器参数仍由原生程序兼容。
+- Windows Debug 实际准备完成，独立复核六个文件的 SHA-256。`makensis /PPO` 预处理真实输入后没有 WebView2 引用，保留部署、启动和卸载调用。使用无害夹具编译两条模板，原生路径在缺少 Broker 时编译失败，补齐后在含空格的中文目录编译成功。仅运行焦点夹具，未执行安装。
+- 专项 30 项通过。`npm run verify:all` 前端 942 项、Rust 工作区 869 项通过，11 项忽略。`npm run verify:native` 原生 112 项单测和 6 项进程测试通过，`npm run check:release` 通过。日志位于 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-acceptance-1797853048575`。尚未生成真实安装包，签名升级、真实 UAC、回滚和卸载仍待隔离验收。
+
+## M4 原生桌面安装识别（2026-12-21）
+
+- FsTTY 2.1.0 继续使用 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/windows_version.rs`，原生桌面和 Broker 共用 Windows 版本资源生成逻辑。沿用锁文件中的 `embed-resource` 和现有应用图标。桌面产品名为 `FsTTY`，原始文件名为 `fstty.exe`，Broker 保留 `FsTTY Broker`。数字版本使用四段，字符串保留完整版本号。
+- 之前的 Slint 可执行文件缺少产品资源，部署前的产品版本检查会拒绝它。现在原生进程测试通过 Broker 部署所用的同一函数检查真实编译产物，同时拒绝不匹配的测试程序。产品信息仅用于兼容性检查，安装授权仍依赖受保护暂存目录、调用者检查、安装记录与哈希。原生预览文件仍名为 `fstty-native.exe`，重命名不授予访问现有用户数据的权限。
+- 版本检查覆盖核心、原生清单及两个工作区锁文件里的全部项目包。新增 `npm run verify:native`，串联版本、原生依赖边界、格式、严格 Clippy、原生测试和关闭默认特性的编译检查。原有 `npm run verify:all` 和发布入口保持不变。
+- Windows x64 Debug 实测桌面及服务产品名、版本 2.1.0 和桌面图标资源。原生进程测试覆盖实际安装识别、旧安装器探测、重命名副本隔离、单实例和 STDIO。未运行 NSIS 部署、签名更新、真实 UAC 或卸载，旧版原位升级与失败恢复仍待隔离环境验收。
+- `npm run verify:all` 通过，前端 931 项、Rust 工作区 869 项通过，11 项忽略。原生 112 项单测与 6 项进程测试通过。原生依赖边界、严格 Clippy 与 `npm run check:release` 通过。隔离日志位于 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-package-1797852205419`。
+
+## M4 安装事务恢复（2026-12-21）
+
+- FsTTY 2.1.0 基于 `75cf20a`，沿用 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/broker/src/installation/transaction/recovery.rs`、`src-tauri/broker/src/installation/transaction/tests.rs`。仅扩展受保护的临时事务记录，沿用原安装参数、有效安装记录、用户配置、数据库和签名格式。
+- 以完整候选记录和安装代次判定提交。提交后即使清理失败也尝试按原身份启动桌面。启动失败与清理待重试分别记录。旧事务缺少候选记录时，当前安装与旧记录不符即停止，不猜测回滚目标。
+- 安装前读取登记快照，读取异常时中止。停服后确定数据库是否存在并备份。回滚前检查登记快照及程序、数据库备份，核对新事务的摘要，先打开所有待替换或删除的程序，再依次恢复。普通卸载后重装失败、旧 Broker 不存在时单独恢复原密文库。跨文件替换仍可能中途失败，依靠保留的事务与备份重试。
+- Windows x64 隔离回滚专项 10 项通过。实际使用临时目录、Win32 文件共享限制、原子替换和删除，覆盖文件替换各阶段中断、已提交后日志被占用、旧事务、代次与快照异常、备份缺失或损坏、最后一个目标被占用、服务与登记失败重试、重装恢复和启动失败。数据库使用合成字节，服务控制、健康检查、注册表和原用户启动使用替身。
+- `npm run verify:all` 通过，前端 923 项、Rust 工作区 869 项通过，11 项忽略。原生格式、严格 Clippy、112 项单测、5 项进程测试、无默认特性编译、原生依赖边界及 `npm run check:release` 均通过。日志位于 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-recovery-1797832035515`。
+- 待隔离实机验收包括旧版更新器消费签名包、真实 UAC 及取消、服务账户与权限、注册表、旧凭据读写、占用文件和断电后的恢复、原用户桌面启动及卸载。本轮未运行安装器、未切换生产入口。
+
+## M4 在线升级时的桌面退出（2026-12-21）
+
+- FsTTY 2.1.0 基于 `75cf20a`，沿用 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/broker/src/installation/desktop_shutdown/handoff.rs`。未变更安装参数、签名、Broker 管道协议、用户配置或数据库格式。
+- 原生桌面仅在请求提权更新时创建会话内的 Windows 退出事件，以进程 ID 和创建时间区分实例，拒绝复用已存在的事件。事件只用于通知退出，不代替 UAC、安装授权、调用者核验或签名检查。
+- 部署程序保留原始进程句柄和重启令牌。通过安装记录、目标目录、产品、版本和有效载荷检查后，才向路径和进程实例都匹配的调用桌面发送退出通知。等待中的原生端同时监听通知和提权助手退出，解除桌面等待助手、助手等待安装器、安装器等待桌面的循环。
+- 退出通知仅表示可以开始收尾。原生应用沿用正常退出路径，等待文件任务、终端、历史及设置处理。升级退出时窗口与布局保存错误也会返回非零退出码。文件任务仍沿用自身取消期限，进程退出不保证断网后远端临时文件一定已删除。
+- 部署沿用共享 10 秒退出预算。已通知的桌面超时、退出码非零或通知失败时停止部署，不再强制终止该桌面。旧版没有事件时仍走原兼容逻辑。其他匹配进程的处理、手动安装和卸载流程保持原样。
+- Broker 退出专项 18 项通过。隔离 Win32 子进程覆盖正常退出标记、调用者匹配、超时保留进程、非零退出码和旧版回退。另测生产事件创建、重复注册失败和助手先退出。跨进程测试仅给测试事件所有者额外发送权限，未模拟真实 UAC 桌面。
+- Windows x64 Debug 中英文 `--smoke-about` 使用实际 Slint 窗口和 CMD，模拟部署通知后退出事件循环，检查原会话和屏幕保持到关闭前，两个进程均以 0 退出。中英文 `--smoke-lightweight` 复查 Win32 托盘、第二实例唤回和双 CMD 会话恢复。窗口记录位于 `C:/Users/fengshi/AppData/Local/Temp/fsm4-exit-1797824519130`。
+- `npm run verify:all` 通过，前端 923 项、Rust 工作区 859 项通过，11 项忽略，包含回环 SFTP 部分上传收尾、冲突等待及断网保留下载目标。原生工程格式、严格 Clippy、112 项单测、5 项进程测试、无默认特性检查、原生依赖边界和 `npm run check:release` 通过。日志位于 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-exit-1797824186080`。
+- 真实跨权限通知、签名包覆盖安装、升级期间的并发传输、重启身份、占用文件和失败回滚仍需隔离安装环境验收。未切换生产入口，未运行实际安装器。
+
+## M4 原生更新暂存与安装授权（2026-12-21）
+
+- FsTTY 2.1.0 基于 `75cf20a`，SDK 沿用 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/src/native/updates/install.rs` 和 `src-tauri/src/native/updates/install/tests.rs`，保持生产入口、安装器参数、Broker 管道协议、设置和数据库格式。
+- 仅已安装的原生桌面可在验签通过后主动选择安装。下载对象保留验签使用的原始字节与签名，界面不提供安装路径、票据或外部包。与轻量模式共用待保存操作的等待流程，先刷新字号、快捷键、偏好、布局与窗口状态。准备失败不发起暂存，安装与入口修复或 MCP 配置写入互斥。
+- 桌面在暂存前后复核受保护安装记录与当前程序哈希。服务端继续独立验签和校验目标版本。提权程序启动前发生安装代次变化、UAC 取消或启动失败时，桌面请求释放本次票据，释放未确认则提示等待。启动成功后由提权程序负责清理，桌面等待超时不会提前释放票据。
+- 安装等待期间阻止重复提交、修复、轻量模式、窗口关闭与托盘退出。授权取消后保留已验证包和终端，可直接重试或关闭提示。桌面保留调用者进程，沿用安装事务核验身份和关闭旧桌面的顺序。只有助手成功返回且桌面仍存活，才由应用走正常退出。
+- 原生更新专项 9 项通过，其中新增 4 项用替身检查暂存顺序、安装代次变化、授权失败、票据清理归属和隔离入口拒绝安装。授权替身未接触真实服务或 UAC。
+- Windows x64 Debug 中英文 `--smoke-about` 使用真实 Slint 窗口、设置保存和 CMD，借助更新替身验证验签前拒绝安装、重复点击、阻止修复、取消两类授权和重试。中英文 `--smoke-lightweight` 走真实 Win32 托盘，覆盖保存失败、窗口重建、第二实例唤回及两条 CMD 会话保留。复核中英文窄窗口截图，保存在 `C:/Users/fengshi/AppData/Local/Temp/fsm4-stage-1797823288355/shots`。未验证物理托盘点击或跨屏 DPI。
+- `npm run verify:all` 通过，前端 923 项、Rust 工作区 854 项通过，11 项忽略。原生工程格式、严格 Clippy、112 项单测、5 项进程测试及无默认特性编译通过。原生依赖边界和 `npm run check:release` 通过。日志在 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-stage-1797822855482`。
+- 尚未在隔离安装环境验证真实签名包、UAC、服务端暂存、安装器关闭旧进程、升级重启和失败回滚。现有部署工具会终止旧桌面，仅刷新设置不能保证在途传输和子进程已正常收尾。后续需验证更新退出时序以及旧安装器兼容性。未运行安装程序，未切换主入口。
+
+## M4 原生更新检查、下载与验签（2026-12-21）
+
+- FsTTY 2.1.0 基于 `75cf20a`，SDK 仍为 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/src/services/update_policy.rs`、`src-tauri/src/native/updates.rs`、`src-tauri/src/native/updates/tests.rs` 和 `native/src/updates.rs`。沿用原有 IPC、配置、数据库和生产入口。
+- Tauri 与 Slint 共用正式版筛选、端点、超时、代理解析和回退策略。自动选源给 GitHub 两秒，出错或超时才查询镜像，成功返回无更新时结束。手动指定来源不回退。自动检查遵循开关和已忽略版本，手动检查可重新发现已忽略版本。
+- 仅已安装的 Windows 原生桌面启用真实检查，隔离预览禁用。检查与下载分别读取代理、复核安装身份。仅接受 HTTPS 及合法跳转，使用系统证书校验。清单最多 1 MiB，兼容两个 Windows x64 平台键，二者同时存在时须一致。更新包沿用 Broker 的 256 MiB 上限、发布公钥和签名校验，验签后再复核安装身份。
+- 应用持有任务，窗口只接回显示状态。关于页支持下载进度、取消、失败重试、忽略版本和关闭。已验证的包由返回通道移交到应用内存，取消会丢弃队列中的结果，关闭提示或退出后释放。当前不暂存到 Broker，也不发起安装。
+- 后端专项 5 项通过，覆盖正式版与忽略版本、平台与 URL 校验、预览隔离、回环 HTTP 更新源与代理切换、流式超限和截断、无效签名拒绝。HTTP 仅供测试构建的回环服务使用。完整检查包含 Broker 独立验签测试。
+- Windows x64 Debug 的 `--smoke-about` 和 `--smoke-about-en` 使用真实 Slint 窗口与 CMD，更新服务由替身控制。覆盖并发点击、取消后迟到响应、签名失败、切页重试、忽略版本保存失败与重试，回归八主题、窄窗口和终端内容保留。项目外截图位于 `C:/Users/fengshi/AppData/Local/Temp/fsm4-update-1797818678096/shots`。
+- `npm run verify:all` 通过，前端 923 项，Rust 工作区 850 项通过、11 项忽略。原生独立工程格式、严格 Clippy、112 项单测、5 项进程测试和无默认特性检查通过。另通过原生依赖边界检查与 `npm run check:release`。日志位于 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-update-1797817594344`。
+- 尚未验证真实公网源与有效签名安装包的端到端下载。Broker 暂存与安装授权、更新退出、失败恢复和旧版升级需后续在隔离安装环境验收。未修改宿主安装或运行安装程序。
+
+## M4 安装入口修复与 STDIO 运行副本（2026-12-21）
+
+- FsTTY 2.1.0 基于 `75cf20a`，沿用 `slint_term 0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/src/native/installation.rs` 和 `native/src/installation.rs`。未改公共 IPC、数据库、用户配置格式或生产入口。
+- 仅安装身份已确认的原生主进程启动后台任务。任务与 MCP 配置操作串行，普通权限下核对 Broker 安装记录与源文件哈希。预览副本不显示修复入口，提权运行时拒绝修复。界面通过“关于”页显示安装目录、失败详情及重启 Agent 提示，任务由应用持有，窗口重建只接回状态，完整退出等待任务结束。
+- 每次启动检查版本化副本、启动脚本和当前指针。源文件与安装记录不符时不切换指针。已损坏的副本仅允许用匹配安装记录的程序经临时复制、复核、同步后替换。手动配置预览和 Agent 一键配置均检查脚本、指针及实际副本哈希，已安装模式还要与当前安装记录一致。
+- 安装代次改变或用户手动修复时，复用旧目录识别、快捷方式与 Agent 配置修复逻辑。自启登记只检查，不隐式启用或覆盖。失败时保留旧登记以便重试，清理前与写入完成标记前分别复查安装代次。已完成的文件操作不自动回滚。
+- 后端专项 23 项通过。真实临时文件覆盖错误源、旧哈希、损坏副本、缺失脚本、指针内容异常及同代重复启动。用可控回调模拟快捷方式占用、清理失败和代次变化，检查旧标记保留、修复重试与成功后跳过重复迁移。
+- Windows x64 Debug 中英文 `--smoke-about`、`--smoke-agent-setup` 使用真实 Slint 控件和 CMD。通过替身验证修复失败、重复点击、切页后完成提示、Agent 选择及部分失败，回归八主题、窄窗口和原终端状态。复核项目外中英文截图，目录为 `C:/Users/fengshi/AppData/Local/Temp/fsm4-entries-1797816505130/shots`。
+- 中英文 `--smoke-credentials` 回归使用 Broker 替身，验证单次提交、取消、服务修复、迟到结果、部分迁移和键盘焦点。窗口记录在 `C:/Users/fengshi/AppData/Local/Temp/fsm4-entries-1797816566710`。
+- `npm run verify:all` 通过，前端 923 项、Rust 工作区 845 项通过，11 项忽略。独立原生工程格式、严格 Clippy、111 项单测、5 项进程测试与无默认特性检查通过。日志在 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-entries-1797815814155`。
+- 未改动宿主安装、真实注册表、快捷方式、Agent 配置或 Broker 服务。真实安装目录迁移、占用文件、UAC 与 Broker 服务修复、外部 Agent 重启加载和签名升级回退仍需隔离安装验收。
+
+## M4 安装身份与开机自启（2026-12-21）
+
+- FsTTY 2.1.0，工作区基线 `75cf20a`，SDK 继续使用 `0.1.0-alpha.3`（`155e6fb044b4bf71fb9836e8ff45fa46e7134589`）。新增 `src-tauri/src/services/autostart_service/installed.rs`。生产入口保持不变。
+- Windows 原生桌面无参数启动时核对文件名、受保护安装记录中的路径、版本与 SHA-256。只有单实例所有者在复查记录后准备和迁移用户目录。显式 `--data-dir` 仍走预览流程，预览和已提权桌面的自启设置均只读。
+- 已安装桌面读写时复查安装记录，写入前再次校验程序哈希。核对当前用户 Run 命令、任务管理器禁用状态及写入后的实际值。带参数、指向未知程序或格式异常的启动项保留并提示。已知旧安装目录中的无参数命令显示为未启用，仅在用户明确启用时更新。设置页增加中英文只读说明。
+- 后端专项 11 项通过。以临时文件验证哈希匹配、替换和消失，以替身覆盖启动命令、禁用状态、提权只读、串行写入、写入失败和回读不一致。真实进程验证改名为 `fstty.exe` 的预览程序在用户目录初始化前退出。Windows 偶发共享冲突只在测试删除已退出的副本时限时重试，清理失败仍会报错。
+- Windows x64 Debug 的 `--smoke-startup` 和 `--smoke-startup-en` 使用真实 Slint 控件与 CMD，系统登记由替身控制。覆盖读取重试、重复操作、外部变更、只读保护、八主题与终端保留，复核中英文窄窗口截图。再次运行 `scripts/test-native-instance.ps1`，普通和轻量冷启动、隔离目录、二次唤回、原窗口句柄保留及退出后重启通过。
+- `npm run verify:all` 通过，前端 923 项、Rust 工作区 842 项通过，11 项忽略。原生工程格式、严格 Clippy、111 项单测、5 项进程测试和无默认特性检查通过。日志在 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-autostart-1797781937509`，截图在 `C:/Users/fengshi/AppData/Local/Temp/fsm4-autostart-login-1797782332645/shots`，单实例记录在 `C:/Users/fengshi/AppData/Local/Temp/fstty-instance-695652f7-6a8c-44ba-8929-4748d8b020f5`。
+- 未修改宿主启动项或替换安装。隔离安装后的真实注册表启停、任务管理器禁用、跨权限启动、系统登录和升级后启动仍待验收。后续需衔接安装修复、STDIO 运行时准备、Broker 与升级事务，再切换生产入口。
+
+## M4 单实例唤回与启动恢复（2026-12-20）
+
+- FsTTY 2.1.0，`75cf20a` 加工作区改动，slint_term 0.1.0-alpha.3（155e6fb044b4bf71fb9836e8ff45fa46e7134589）。新增 `src-tauri/src/native/instance.rs` 和 `scripts/test-native-instance.ps1`。仅接入 Windows 原生入口，普通窗口仍使用隔离的 `--data-dir`，正式桌面未切换。
+- 非图形入口分流后，在设置写入、HTTP 服务、Host 和窗口创建前取得 Windows 自动重置事件。按 Windows 会话、用户 SID 和数据目录卷号／文件编号隔离，不传递参数或凭据。原进程持有句柄至收尾结束，早到的请求保持待处理，连续请求合并。重复启动诊断程序会明确报错。普通窗口与轻量消息循环复用托盘恢复逻辑，保留轻量状态写入失败后的重试。
+- 原生进程测试并发启动 4 个副本，验证同目录别名、请求合并、不同目录隔离、诊断冲突、无配置写入和释放后重新取得所有权。执行 `scripts/test-native-instance.ps1`，以两个独立数据目录验证普通与轻量冷启动、第二次启动恢复原进程、最小化还原后 HWND 不变、保留免确认偏好和完整退出后重启。脚本按 PID 枚举窗口，排除实测 15×15 的 Winit 线程消息窗口，避免将其误认成主窗口。
+- Windows x64 Debug 的 `--smoke-lightweight` 与 `--smoke-lightweight-en` 均由真实第二进程唤回两条已分离视图的 CMD 会话。核对后台输出、会话和屏幕对象、代次、标签顺序、选择、滚动锚点及 150% 缩放首帧，回归托盘重复恢复、保存失败和退出。
+- `npm run verify:all` 通过，前端 923 项、Rust 工作区 837 项通过、11 项忽略。独立原生工程格式、严格 Clippy、111 项单测、4 项进程测试和无默认特性检查通过。日志在 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-instance-1797779562665`，窗口复验在 `C:/Users/fengshi/AppData/Local/Temp/fstty-instance-845e0f78-64ad-4b36-9b8b-0137bcf34787`，双 CMD 记录在 `C:/Users/fengshi/AppData/Local/Temp/fsm4-instance-live-1797780049871`。
+- 最小化还原已验证，前台键盘焦点、跨权限启动、物理托盘操作、Explorer 重启、跨屏 DPI 和系统登录自启待验收。下一步接入已安装身份下的自启登记与启动路径核对。正式 STDIO 运行时准备、Broker 联动、升级与入口切换仍待完成。
+
+## M4 首轮 · 非图形进程入口（2026-12-20）
+
+- FsTTY 2.1.0，`75cf20a` 加工作区修改。slint_term 0.1.0-alpha.3（155e6fb044b4bf71fb9836e8ff45fa46e7134589）。生产桌面仍为 Tauri，Slint 窗口仍要求显式隔离数据目录。
+- 共用 `ProcessEntry::from_args`。首参数为 `--local-terminal-host` 时将后续参数原样传给 Host。Windows 旧安装器的首参数 `--check-webview-runtime` 在 Slint 端直接成功退出，Tauri 端继续检测 WebView2。其他情况下独立参数 `--mcp-stdio` 在桌面初始化前分流，沿用安装哈希、设置开关与授权。原生端拒绝 STDIO 和 `--data-dir`、`--smoke-*`、`--probe-git-root` 混用。
+- 新增 `native/tests/process_entry.rs`。原生工程 111 项单测、3 项进程测试、格式、严格 Clippy、无默认特性编译和依赖边界检查通过。无 Tauri 入口及 STDIO 专项 9 项通过，1 个子进程入口由父测试调用。受控子进程复用正式日志和异步运行时，覆盖握手、设置竞争、策略迁移、回环 SSH 租约撤权及策略复查。`npm run verify:all` 通过，前端 923 项、Rust 工作区 837 项通过、11 项忽略。
+- Windows x64 Debug 副本实测旧安装器探测退出码为 0。本机已有正式安装记录，预览版 STDIO 因副本哈希不符返回 1，标准输出和隔离配置目录保持为空。该结果只验证拒绝分支。正式副本成功启动与外部 Agent 连接待隔离安装后验收。
+- 从 LocalLow 启动时创建本地管道返回 1314。使用当前用户 Local/Temp 的同哈希副本后，普通权限 CMD、PowerShell、Git Bash 输入、输出、调整尺寸及关闭通过。未改变权限或管道策略。日志在 `C:/Users/fengshi/AppData/LocalLow/ft-regression/m4-entry-1797776995241`，进程复验在 `C:/Users/fengshi/AppData/Local/Temp/fsm4-entry-1797777226291`。
+- 下一步接入单实例唤回和普通／轻量启动。正式运行时准备、自启登记、窗口状态、Broker 安装联动、签名更新及 NSIS 事务仍待实施或验收。
 
 ## 当前 M2 收尾（2026-12-02）
 

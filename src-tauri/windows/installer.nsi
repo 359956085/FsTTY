@@ -10,7 +10,9 @@ RequestExecutionLevel user
 !include nsDialogs.nsh
 !include StrFunc.nsh
 ${StrTok}
-!addplugindir "{{additional_plugins_path}}"
+!ifndef FSTTY_NATIVE_DESKTOP
+  !addplugindir "{{additional_plugins_path}}"
+!endif
 Name "FsTTY"
 OutFile "{{out_file}}"
 InstallDir "$PROGRAMFILES64\FsTTY"
@@ -68,8 +70,10 @@ LangString DeployFallback ${LANG_SIMPCHINESE} "安装工具执行失败（退出
 LangString DeployFallback ${LANG_ENGLISH} "The installation tool failed (exit code: $0). Recovery data was preserved and details were written to the background installer log."
 LangString LaunchFallback ${LANG_SIMPCHINESE} "无法启动桌面（退出码：$0）。请从当前安装目录重试。"
 LangString LaunchFallback ${LANG_ENGLISH} "The desktop could not be started (exit code: $0). Try again from the current installation directory."
+!ifndef FSTTY_NATIVE_DESKTOP
 LangString WebViewFailed ${LANG_SIMPCHINESE} "WebView2 安装失败，请修复后重试。"
 LangString WebViewFailed ${LANG_ENGLISH} "WebView2 installation failed. Repair it and try again."
+!endif
 
 LangString PreviousHeader ${LANG_SIMPCHINESE} "选择旧安装"
 LangString PreviousHeader ${LANG_ENGLISH} "Choose an existing installation"
@@ -263,6 +267,7 @@ Section "安装"
   SetOutPath "$Bootstrap"
   File /oname=fstty.exe "{{main_binary_path}}"
   WriteUninstaller "$Bootstrap\uninstall.exe"
+!ifndef FSTTY_NATIVE_DESKTOP
   ; 用真实运行时 API 检测，不能将 .deleting 等残留注册值视为可用。
   nsExec::ExecToStack /TIMEOUT=30000 '"$Bootstrap\fstty.exe" --check-webview-runtime'
   Pop $0
@@ -281,6 +286,7 @@ Section "安装"
       Abort "$(WebViewFailed)"
     ${EndIf}
   ${EndIf}
+!endif
   ; The deployment tool owns a human confirmation dialog. Do not impose an
   ; outer timeout: it must wait until the user confirms or cancels.
   nsExec::ExecToStack '"$Bootstrap\fstty-broker.exe" --deploy-desktop "$INSTDIR" $CallerPid $InstallMode $OperationId'
@@ -326,7 +332,9 @@ Function RemoveBootstrap
     Delete "$Bootstrap\fstty.exe"
     Delete "$Bootstrap\fstty-broker.exe"
     Delete "$Bootstrap\uninstall.exe"
+!ifndef FSTTY_NATIVE_DESKTOP
     Delete "$Bootstrap\WebView2Setup.exe"
+!endif
     Delete "$Bootstrap\candidates.ini"
     Delete "$Bootstrap\installer-result.ini"
     RMDir "$Bootstrap"

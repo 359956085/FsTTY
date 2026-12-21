@@ -1,5 +1,6 @@
 //! 桌面可迁移，提权程序和安装状态始终留在受保护目录。
 mod desktop_shutdown;
+pub(crate) use desktop_shutdown::handoff;
 mod diagnostics;
 mod files;
 mod registry;
@@ -23,7 +24,9 @@ pub(crate) use files::product as product_version;
 pub use files::{same_path, validate_desktop_path};
 pub use registry::{cleanup_user_registration, repair_user_autostart, user_previous_directories};
 pub use transaction::close_desktops;
-pub use transaction::{deploy, deploy_with_operation, recover, uninstall};
+pub use transaction::{
+    deploy, deploy_with_operation, recover, uninstall, validate_desktop_payload,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -117,6 +120,7 @@ impl CallerMode {
 }
 
 pub struct CallerContext {
+    process: Handle,
     pub(crate) token: Handle,
     pub identity: windows::Identity,
     pub session_id: u32,
@@ -185,7 +189,7 @@ fn select_caller_mode(
     }
 }
 
-// 调用者进程保持存活到安装结束；不从环境变量猜测 UAC 前的用户。
+// 在请求桌面退出之前固定调用进程与用户令牌；不从环境变量猜测 UAC 前的用户。
 pub fn caller_context(pid: u32) -> crate::Result<CallerContext> {
     if pid == 0 {
         return Err("缺少原调用用户进程".into());
@@ -281,6 +285,7 @@ pub fn caller_context(pid: u32) -> crate::Result<CallerContext> {
         _ => (token, identity),
     };
     Ok(CallerContext {
+        process,
         token,
         identity,
         session_id: caller_session,

@@ -5,23 +5,30 @@ mod desktop;
 mod device;
 mod files;
 mod general;
+mod installation;
+mod instance;
 mod mcp_permissions;
 mod mcp_transport;
 mod policy_files;
 mod startup;
 mod tray;
+#[cfg(windows)]
+pub mod updates;
 pub use crate::models::{
     AppError, AppSettings, ConnectResult, LocalSession, LocalShell, SshConnection,
     WorkspaceSession, WorkspaceSessionGroup,
 };
 use crate::services::RuntimeServices;
 pub use fstty_core::{terminal_channel, TerminalOutput, TerminalOutputSender};
+pub use instance::DesktopInstance;
+pub use startup::InstalledDesktop;
 use std::path::PathBuf;
 pub use tray::{NativeTray, TrayEvent};
 
 #[derive(Clone)]
 pub struct NativeHost {
     state: RuntimeServices,
+    installed: Option<InstalledDesktop>,
 }
 
 impl NativeHost {
@@ -34,23 +41,22 @@ impl NativeHost {
 
     /// Inject an existing business graph; no GUI, logger reset or duplicate stores.
     pub fn from_services(state: RuntimeServices) -> Self {
-        Self { state }
+        Self {
+            state,
+            installed: None,
+        }
     }
     pub fn new(directory: PathBuf) -> Result<Self, AppError> {
         let logs = directory.join("logs");
         crate::logging::prepare_log_directory(&directory, &logs).map_err(AppError::Internal)?;
         crate::logging::init_stdio(logs).map_err(AppError::Internal)?;
-        Ok(Self {
-            state: RuntimeServices::new(directory),
-        })
+        Ok(Self::from_services(RuntimeServices::new(directory)))
     }
 
     /// A second service graph with dedicated data, sharing this process's initialized logger.
     /// Does not reconfigure global logging or share local-history stores.
     pub fn with_isolated_data(&self, directory: PathBuf) -> Self {
-        Self {
-            state: RuntimeServices::new(directory),
-        }
+        Self::from_services(RuntimeServices::new(directory))
     }
 
     pub async fn desktop_action(

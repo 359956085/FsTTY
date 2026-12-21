@@ -28,6 +28,7 @@ if (flags.has("--sdk-dir")) {
   let content = readFileSync(manifest, "utf8");
   content = content.replace('path = "../src-tauri"', `path = ${JSON.stringify(path.join(root, "src-tauri"))}`);
   content = content.replace('path = "../src-tauri/core"', `path = ${JSON.stringify(path.join(root, "src-tauri", "core"))}`);
+  content = content.replace('path = "../src-tauri/broker"', `path = ${JSON.stringify(path.join(root, "src-tauri", "broker"))}`);
   content = content.replace("publish = false", `publish = false\nbuild = ${JSON.stringify(path.join(root, "native", "build.rs"))}`);
   content += `\n[[bin]]\nname = "fstty-native"\npath = ${JSON.stringify(path.join(root, "native", "src", "main.rs"))}\n`;
   for (const [name, directory] of [

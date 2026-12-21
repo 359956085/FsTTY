@@ -42,9 +42,9 @@ impl Drop for Directory {
     }
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "subprocess entry for the STDIO regression tests"]
-async fn stdio_server_child() {
+fn stdio_server_child() {
     let dir = PathBuf::from(std::env::var_os(FIXTURE).unwrap());
     let snapshot = SettingsService::load_for_stdio(&dir).unwrap();
     if std::env::var_os("FSTTY_TEST_PAUSE_AFTER_SETTINGS").is_some() {
@@ -54,7 +54,8 @@ async fn stdio_server_child() {
         std::io::stdin().read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "resume");
     }
-    run_stdio(dir, snapshot).await.unwrap();
+    // Exercise the same logger, runtime and transport as both desktop binaries.
+    crate::entry::serve_stdio(dir, snapshot).unwrap();
 }
 
 struct Peer {

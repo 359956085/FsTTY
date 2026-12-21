@@ -1,25 +1,20 @@
+use super::update_policy::*;
 use crate::models::{
     AppError, AppUpdateInfo, AppUpdateProgress, AppUpdateSource, UpdateSourcePreference,
 };
 use semver::Version;
-use std::future::Future;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 use tauri::{ipc::Channel, AppHandle};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Mutex;
 use url::Url;
-
-const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
-const AUTO_GITHUB_PRIORITY: Duration = Duration::from_secs(2);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const MIRROR_UPDATE_ENDPOINT: &str = "https://f.qkw.io/fstty/updater/latest.json";
-const GITHUB_UPDATE_ENDPOINT: &str =
-    "https://github.com/359956085/FsTTY/releases/latest/download/latest.json";
 
 struct UpdateAudit {
     operation_id: String,
@@ -608,10 +603,6 @@ fn apply_download_proxy(update: &mut Update, proxy: Option<Url>) {
     update.proxy = proxy;
 }
 
-fn is_stable_update(current: &Version, target: &Version) -> bool {
-    target.pre.is_empty() && target > current
-}
-
 async fn check_source<R: tauri::Runtime>(
     app: &AppHandle<R>,
     source: AppUpdateSource,
@@ -708,32 +699,6 @@ fn download_error(
     AppError::Internal(updater_error_message(code, false).into())
 }
 
-async fn github_first_source<T, GitHubFuture, MirrorFuture>(
-    github: GitHubFuture,
-    mirror: MirrorFuture,
-    priority_timeout: Duration,
-) -> Result<(AppUpdateSource, T), AppError>
-where
-    GitHubFuture: Future<Output = Result<T, String>>,
-    MirrorFuture: Future<Output = Result<T, String>>,
-{
-    let github_error = match tokio::time::timeout(priority_timeout, github).await {
-        Ok(Ok(value)) => return Ok((AppUpdateSource::GitHub, value)),
-        Ok(Err(error)) => error,
-        Err(_) => "GitHub 更新检查超时".to_owned(),
-    };
-    log::warn!("应用更新源检查失败：{github_error}");
-    match mirror.await {
-        Ok(value) => Ok((AppUpdateSource::Mirror, value)),
-        Err(mirror_error) => {
-            log::warn!("应用更新源检查失败：{mirror_error}");
-            Err(AppError::Connection(format!(
-                "所有应用更新源均不可用：{github_error}；{mirror_error}"
-            )))
-        }
-    }
-}
-
 fn update_info(pending: &PendingAppUpdate) -> AppUpdateInfo {
     AppUpdateInfo {
         body: pending.update.body.clone(),
@@ -744,18 +709,6 @@ fn update_info(pending: &PendingAppUpdate) -> AppUpdateInfo {
         source: pending.source,
         version: pending.update.version.clone(),
     }
-}
-
-fn parse_proxy(proxy: &str) -> Result<Option<Url>, AppError> {
-    let mut proxy = fstty_network::parse_proxy(proxy).map_err(AppError::Validation)?;
-    if let Some(url) = &mut proxy {
-        if url.scheme() == "socks5" {
-            // 更新请求与 SSH 一样由代理解析目标域名，避免本机 DNS 绕过代理。
-            url.set_scheme("socks5h")
-                .map_err(|_| AppError::Validation("SOCKS5 代理地址无效".into()))?;
-        }
-    }
-    Ok(proxy)
 }
 
 #[cfg(test)]

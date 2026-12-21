@@ -140,12 +140,14 @@ export async function validateValidationArtifacts(directory, { repo, commit, ver
   return context;
 }
 
-function readPeInformation(file) {
+export function readPeInformation(file) {
   const command = `
 $ErrorActionPreference = 'Stop'
 $item = Get-Item -LiteralPath $env:FSTTY_VERIFY_FILE
 $signature = Get-AuthenticodeSignature -LiteralPath $env:FSTTY_VERIFY_FILE
 [pscustomobject]@{
+  ProductName = $item.VersionInfo.ProductName
+  OriginalFilename = $item.VersionInfo.OriginalFilename
   ProductVersion = $item.VersionInfo.ProductVersion
   NumericVersion = "$($item.VersionInfo.FileMajorPart).$($item.VersionInfo.FileMinorPart).$($item.VersionInfo.FileBuildPart).$($item.VersionInfo.FilePrivatePart)"
   SignatureStatus = [string]$signature.Status
@@ -157,6 +159,7 @@ $signature = Get-AuthenticodeSignature -LiteralPath $env:FSTTY_VERIFY_FILE
     {
       cwd: root,
       encoding: "utf8",
+      windowsHide: true,
       env: { ...process.env, FSTTY_VERIFY_FILE: file },
     },
   );

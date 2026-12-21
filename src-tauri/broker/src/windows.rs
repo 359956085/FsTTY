@@ -437,7 +437,8 @@ pub fn protect_path(path: &std::path::Path, sid: &str) -> crate::Result<()> {
 }
 
 pub fn elevate(ticket: &str) -> crate::Result<()> {
-    elevate_action(ticket, false)
+    uuid::Uuid::parse_str(ticket).map_err(|_| "管理请求 ID 无效")?;
+    launch_admin(&format!("--manage {ticket}"))
 }
 
 pub fn elevate_with_theme(ticket: &str, theme: crate::admin::Theme) -> crate::Result<()> {
@@ -446,17 +447,32 @@ pub fn elevate_with_theme(ticket: &str, theme: crate::admin::Theme) -> crate::Re
 }
 
 pub fn elevate_update(ticket: &str) -> crate::Result<()> {
-    elevate_action(ticket, true)
+    // The Tauri desktop has no cooperative shutdown receiver.
+    wait_admin(start_update(ticket)?, true)
 }
 
-fn elevate_action(ticket: &str, update: bool) -> crate::Result<()> {
+/// Only a failure before ShellExecuteExW succeeds leaves ticket cleanup to the caller.
+#[derive(Debug)]
+pub enum UpdateLaunchError {
+    NotStarted(String),
+    Started(String),
+}
+
+fn start_update(ticket: &str) -> crate::Result<Handle> {
     uuid::Uuid::parse_str(ticket).map_err(|_| "管理请求 ID 无效")?;
-    let arguments = format!("{} {ticket}", if update { "--update" } else { "--manage" });
-    if update {
-        launch_admin_exe(update_helper()?, &arguments)
-    } else {
-        launch_admin(&arguments)
+    start_admin(update_helper()?, &format!("--update {ticket}"))
+}
+
+/// Success means the native desktop must exit, not that deployment has committed.
+pub fn run_update_helper(ticket: &str) -> Result<(), UpdateLaunchError> {
+    use crate::installation::handoff;
+    use UpdateLaunchError::{NotStarted, Started};
+    let exit = handoff::arm().map_err(NotStarted)?;
+    let process = start_update(ticket).map_err(NotStarted)?;
+    if handoff::wait(&exit, &process, 900_000).map_err(Started)? {
+        return Ok(());
     }
+    admin_result(process, true).map_err(Started)
 }
 
 pub fn repair() -> crate::Result<()> {
@@ -464,10 +480,10 @@ pub fn repair() -> crate::Result<()> {
 }
 
 fn launch_admin(arguments: &str) -> crate::Result<()> {
-    launch_admin_exe(installed_exe()?, arguments)
+    wait_admin(start_admin(installed_exe()?, arguments)?, false)
 }
 
-fn launch_admin_exe(exe: PathBuf, arguments: &str) -> crate::Result<()> {
+fn start_admin(exe: PathBuf, arguments: &str) -> crate::Result<Handle> {
     crate::paths::verify(exe.parent().ok_or("安装目录无效")?, "", false)?;
     crate::paths::verify(&exe, "", false)?;
     let verb = wide("runas");
@@ -489,15 +505,18 @@ fn launch_admin_exe(exe: PathBuf, arguments: &str) -> crate::Result<()> {
             Err("无法启动管理员授权窗口".into())
         };
     }
-    let process = Handle(info.hProcess);
-    let timeout = if arguments.starts_with("--update ") {
-        900_000
-    } else {
-        300_000
-    };
+    Ok(Handle(info.hProcess))
+}
+
+fn wait_admin(process: Handle, update: bool) -> crate::Result<()> {
+    let timeout = if update { 900_000 } else { 300_000 };
     if unsafe { WaitForSingleObject(process.0, timeout) } != WAIT_OBJECT_0 {
         return Err("安全管理操作超时".into());
     }
+    admin_result(process, update)
+}
+
+fn admin_result(process: Handle, update: bool) -> crate::Result<()> {
     let mut code = 1;
     unsafe {
         GetExitCodeProcess(process.0, &mut code);
@@ -515,7 +534,7 @@ fn launch_admin_exe(exe: PathBuf, arguments: &str) -> crate::Result<()> {
         return Err("更新包签名验证失败，请重新下载".into());
     }
     if code != 0 {
-        return Err(if arguments.starts_with("--update ") {
+        return Err(if update {
             "更新安装程序未完成，请查看后台安装日志后重试".into()
         } else {
             "安全管理操作未完成".into()
@@ -709,6 +728,10 @@ pub fn protect_process() -> crate::Result<()> {
 }
 
 pub fn prepare_upgrade() -> crate::Result<()> {
+    prepare_upgrade_backup().map(|_| ())
+}
+
+pub(crate) fn prepare_upgrade_backup() -> crate::Result<bool> {
     if !current_identity()?.elevated {
         return Err("准备升级需要管理员权限".into());
     }
@@ -718,20 +741,26 @@ pub fn prepare_upgrade() -> crate::Result<()> {
         .to_path_buf();
     crate::paths::verify_tree(&install_dir, "", false)?;
     let dir = data_dir()?;
-    if dir.exists() {
+    if dir.try_exists().map_err(|_| "无法检查服务数据目录")? {
         crate::paths::verify_tree(&dir, &service_sid()?, true)?;
     }
     let was_running = service_pid().is_ok();
     stop(false)?;
     let result = (|| {
         let db = dir.join("credentials.v1.db");
-        if db.exists() {
+        let exists = db.try_exists().map_err(|_| "无法检查服务数据库")?;
+        if exists {
             // 服务停止后恢复未完成事务，再备份仅含密文的数据库。
             drop(crate::store::Store::open(&db, Box::new(Dpapi))?);
-            std::fs::copy(&db, dir.join("credentials.rollback.db"))
-                .map_err(|_| "无法备份服务数据库")?;
+            let backup = dir.join("credentials.rollback.db");
+            std::fs::copy(&db, &backup).map_err(|_| "无法备份服务数据库")?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(backup)
+                .and_then(|file| file.sync_all())
+                .map_err(|_| "无法提交服务数据库备份")?;
         }
-        Ok(())
+        Ok(exists)
     })();
     if result.is_err() && was_running {
         resume_upgrade().map_err(|error| format!("备份失败，且旧服务无法恢复：{error}"))?;
@@ -764,13 +793,33 @@ pub fn restore_upgrade() -> crate::Result<()> {
     stop(false)?;
     let dir = data_dir()?;
     crate::paths::verify_tree(&dir, &service_sid()?, true)?;
-    let backup = dir.join("credentials.rollback.db");
-    if backup.exists() {
-        let journal = dir.join("credentials.v1.db-journal");
-        if journal.exists() {
-            std::fs::remove_file(journal).map_err(|_| "无法恢复数据库日志")?;
-        }
-        std::fs::copy(backup, dir.join("credentials.v1.db")).map_err(|_| "无法恢复服务数据库")?;
+    if dir
+        .join("credentials.rollback.db")
+        .try_exists()
+        .map_err(|_| "无法检查数据库备份")?
+    {
+        restore_database_files(&dir)?;
     }
     install()
+}
+
+pub(crate) fn restore_retained_database() -> crate::Result<()> {
+    let dir = data_dir()?;
+    crate::paths::verify_tree(&dir, &service_sid()?, true)?;
+    restore_database_files(&dir)
+}
+
+pub(crate) fn restore_database_files(dir: &std::path::Path) -> crate::Result<()> {
+    let backup = dir.join("credentials.rollback.db");
+    let db = dir.join("credentials.v1.db");
+    let journal = dir.join("credentials.v1.db-journal");
+    if journal.try_exists().map_err(|_| "无法检查数据库日志")? {
+        std::fs::remove_file(journal).map_err(|_| "无法恢复数据库日志")?;
+    }
+    std::fs::copy(backup, &db).map_err(|_| "无法恢复服务数据库")?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(db)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| "无法提交恢复的服务数据库".into())
 }

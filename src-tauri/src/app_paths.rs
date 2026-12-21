@@ -18,6 +18,11 @@ pub fn prepare_app_paths() -> Result<AppPaths, String> {
     prepare_in(&platform_config_root()?)
 }
 
+/// Resolve the native instance key without migrating data in a secondary process.
+pub(crate) fn desktop_data_directory() -> Result<PathBuf, String> {
+    Ok(platform_config_root()?.join(APP_DIRECTORY_NAME))
+}
+
 /// Resolve the existing store without moving files while the GUI may be saving them.
 pub(crate) fn stdio_data_directory() -> Result<PathBuf, String> {
     let root = platform_config_root()?;

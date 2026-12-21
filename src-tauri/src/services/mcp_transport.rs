@@ -96,7 +96,11 @@ pub(crate) async fn replace_locked(
     next.mcp_http_port = port;
     commit_locked(state, previous, next, true).await
 }
-pub(crate) async fn perform(state: &RuntimeServices, action: Action) -> Result<Outcome, AppError> {
+pub(crate) async fn perform(
+    state: &RuntimeServices,
+    action: Action,
+    stdio: impl FnOnce() -> Result<crate::mcp_runtime::McpStdioLaunchSpec, String> + Send + 'static,
+) -> Result<Outcome, AppError> {
     let _configuration = state.mcp_configuration_lock.lock().await;
     match action {
         Action::Read => {}
@@ -112,11 +116,13 @@ pub(crate) async fn perform(state: &RuntimeServices, action: Action) -> Result<O
                     )?
                 }
                 Transport::Stdio => {
-                    let dir = state.app_data_directory.clone();
-                    tokio::task::spawn_blocking(move||{
-      if !dir.join("mcp-runtime/fstty-mcp.cmd").is_file(){return Err(AppError::Validation("No prepared STDIO runtime. Use the existing desktop app to prepare it; this native preview does not replace installed runtimes / 尚无已准备的 STDIO 运行时。请使用现有桌面版准备；原生预览不替换已安装运行时".into()));}
-      crate::services::mcp_client_config::build_mcp_stdio_client_config(&crate::mcp_runtime::launch_spec(&dir),client)
-    }).await.map_err(|e|AppError::Internal(e.to_string()))??
+                    let launch = tokio::task::spawn_blocking(stdio)
+                        .await
+                        .map_err(|e| AppError::Internal(e.to_string()))?
+                        .map_err(AppError::Validation)?;
+                    crate::services::mcp_client_config::build_mcp_stdio_client_config(
+                        &launch, client,
+                    )?
                 }
             };
             return Ok(Outcome::Preview(text));

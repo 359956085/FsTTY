@@ -79,7 +79,9 @@ impl Controller {
                     AppError::Validation("Read startup status first / 请先读取启动状态".into())
                 })?;
             if !current.can_change {
-                return Err(AppError::Validation("Native preview cannot change startup registration / 原生预览暂不支持修改启动登记".into()));
+                return Err(AppError::Validation(
+                    "Startup registration is read-only / 当前启动登记只读".into(),
+                ));
             }
             if current.enabled == enabled {
                 return Ok(());

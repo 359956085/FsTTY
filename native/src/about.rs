@@ -243,8 +243,9 @@ impl Ui {
         }
     }
 }
-fn allowed(ui: &NativeWindow) -> bool {
+pub(crate) fn allowed(ui: &NativeWindow) -> bool {
     ui.get_settings_open()
+        && !ui.global::<crate::UpdatePanel>().get_installing()
         && ui.get_settings_page() == 1
         && !(ui.get_policy_open()
             || (ui.get_config_open() || ui.get_agent_open() || ui.get_agent_writing()))

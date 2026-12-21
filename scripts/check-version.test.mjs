@@ -24,10 +24,10 @@ function changeVersion(relativePath) {
   writeFixture(relativePath, content.replace("1.5.0", "1.4.0"));
 }
 
-function changeCargoLockVersion(packageName) {
-  const content = readFileSync(join(fixtureRoot, "src-tauri/Cargo.lock"), "utf8");
+function changeCargoLockVersion(packageName, file = "src-tauri/Cargo.lock") {
+  const content = readFileSync(join(fixtureRoot, file), "utf8");
   const pattern = new RegExp(`(name = "${packageName}"\\nversion = ")[^"]+`);
-  writeFixture("src-tauri/Cargo.lock", content.replace(pattern, (_, prefix) => `${prefix}1.4.0`));
+  writeFixture(file, content.replace(pattern, (_, prefix) => `${prefix}1.4.0`));
 }
 
 function runCheck(release = false) {
@@ -37,6 +37,12 @@ function runCheck(release = false) {
     timeout: 10_000,
   });
 }
+
+const versionFiles = [
+  "package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/broker/Cargo.toml",
+  "src-tauri/core/Cargo.toml", "src-tauri/network/Cargo.toml", "src-tauri/Cargo.lock",
+  "native/Cargo.toml", "native/Cargo.lock", "src-tauri/tauri.conf.json",
+];
 
 beforeEach(() => {
   fixtureRoot = mkdtempSync(join(tmpdir(), "fstty-version-test-"));
@@ -59,10 +65,12 @@ beforeEach(() => {
     ["src-tauri/Cargo.toml", "fstty"],
     ["src-tauri/broker/Cargo.toml", "fstty-broker"],
     ["src-tauri/network/Cargo.toml", "fstty-network"],
+    ["src-tauri/core/Cargo.toml", "fstty-core"],
+    ["native/Cargo.toml", "fstty-native"],
   ]) {
     writeFixture(relativePath, `[package]\nname = "${name}"\nversion = "1.5.0"\n`);
   }
-  writeFixture("src-tauri/Cargo.lock", [
+  const sharedLock = [
     ["third-party", "1.4.0"],
     ["fstty-helper", "9.9.9"],
     ["fstty-broker-helper", "9.9.9"],
@@ -70,7 +78,10 @@ beforeEach(() => {
     ["fstty", "1.5.0"],
     ["fstty-broker", "1.5.0"],
     ["fstty-network", "1.5.0"],
-  ].map(([name, version]) => `[[package]]\nname = "${name}"\nversion = "${version}"\n`).join("\n"));
+    ["fstty-core", "1.5.0"],
+  ].map(([name, version]) => `[[package]]\nname = "${name}"\nversion = "${version}"\n`).join("\n");
+  writeFixture("src-tauri/Cargo.lock", sharedLock);
+  writeFixture("native/Cargo.lock", sharedLock + '\n[[package]]\nname = "fstty-native"\nversion = "1.5.0"\n');
   writeFixture("src-tauri/tauri.conf.json", JSON.stringify({
     version: "1.5.0",
     plugins: { updater: { pubkey: updaterPublicKey } },
@@ -121,7 +132,7 @@ describe("版本一致性检查", () => {
   });
 
   it("程序版本非法时即使全部配置一致也失败", () => {
-    for (const file of ["package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/broker/Cargo.toml", "src-tauri/network/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json"]) {
+    for (const file of versionFiles) {
       writeFixture(file, readFileSync(join(fixtureRoot, file), "utf8").replaceAll("1.5.0", "1.5.0-beta.0"));
     }
     expect(runCheck().status).not.toBe(0);
@@ -132,7 +143,7 @@ describe("版本一致性检查", () => {
     expect(runCheck(true).status).not.toBe(0);
   });
   it("beta 各项目版本与双语日志一致并识别 Shields 转义后缀", () => {
-    for (const file of ["package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/broker/Cargo.toml", "src-tauri/network/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json", "CHANGELOG.md"]) {
+    for (const file of [...versionFiles, "CHANGELOG.md"]) {
       writeFixture(file, readFileSync(join(fixtureRoot, file), "utf8").replaceAll("1.5.0", "1.5.0-beta.2"));
     }
     for (const file of ["README.md", "README.en-US.md"]) {
@@ -164,6 +175,14 @@ describe("版本一致性检查", () => {
     ["桌面包锁条目", "cargoLock", () => changeCargoLockVersion("fstty")],
     ["凭据服务包锁条目", "brokerLock", () => changeCargoLockVersion("fstty-broker")],
     ["共享网络包锁条目", "networkLock", () => changeCargoLockVersion("fstty-network")],
+    ["业务核心包", "core", () => changeVersion("src-tauri/core/Cargo.toml")],
+    ["业务核心包锁条目", "coreLock", () => changeCargoLockVersion("fstty-core")],
+    ["原生桌面包", "native", () => changeVersion("native/Cargo.toml")],
+    ["原生桌面锁条目", "nativeLock", () => changeCargoLockVersion("fstty-native", "native/Cargo.lock")],
+    ["原生后端锁条目", "nativeBackendLock", () => changeCargoLockVersion("fstty", "native/Cargo.lock")],
+    ["原生服务锁条目", "nativeBrokerLock", () => changeCargoLockVersion("fstty-broker", "native/Cargo.lock")],
+    ["原生核心锁条目", "nativeCoreLock", () => changeCargoLockVersion("fstty-core", "native/Cargo.lock")],
+    ["原生网络锁条目", "nativeNetworkLock", () => changeCargoLockVersion("fstty-network", "native/Cargo.lock")],
     ["Tauri 配置", "tauri", () => changeVersion("src-tauri/tauri.conf.json")],
   ])("%s 版本错配时失败并指出来源", (_label, key, change) => {
     change();

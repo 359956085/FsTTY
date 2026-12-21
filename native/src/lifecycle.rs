@@ -1,6 +1,6 @@
 //! App-owned native lifecycle. No SDK session is closed by a view transition.
 use crate::{appearance, catalogue, preferences, runtime::Workspace, NativeWindow};
-use fstty_backend::native::{NativeHost, NativeTray, TrayEvent};
+use fstty_backend::native::{DesktopInstance, NativeHost, NativeTray, TrayEvent};
 use fstty_core::{
     models::{WorkspaceSession, WorkspaceSessionGroup},
     native_lifecycle::{Phase, State},
@@ -38,6 +38,7 @@ struct View {
 #[derive(Clone)]
 pub struct Runtime {
     core: Arc<Mutex<State>>,
+    instance: Option<Rc<DesktopInstance>>,
     tray: Rc<RefCell<Option<NativeTray>>>,
     available: Rc<Cell<bool>>,
     tray_error: Rc<RefCell<Option<String>>>,
@@ -95,6 +96,7 @@ impl Runtime {
         let error = tray.as_ref().err().map(|e| e.to_string());
         let this = Self {
             core: Arc::new(Mutex::new(State::new(active, suppress))),
+            instance: None,
             tray: Rc::new(RefCell::new(tray.ok())),
             available: Rc::new(Cell::new(available)),
             tray_error: Rc::new(RefCell::new(error)),
@@ -114,6 +116,10 @@ impl Runtime {
         }
         Ok(this)
     }
+    pub fn with_instance(mut self, instance: Rc<DesktopInstance>) -> Self {
+        self.instance = Some(instance);
+        self
+    }
     pub fn phase(&self) -> Phase {
         self.core.lock().unwrap().phase
     }
@@ -132,6 +138,9 @@ impl Runtime {
         self.core.lock().unwrap().suppress
     }
     pub fn exit(&self) {
+        if self.choices.installing_update() {
+            return;
+        }
         self.core.lock().unwrap().exit();
     }
     pub fn window_failed(&self, error: String) {
@@ -231,6 +240,7 @@ impl Runtime {
     }
     fn allowed(&self, ui: &NativeWindow) -> bool {
         self.available()
+            && !self.choices.installing_update()
             && self.phase() == Phase::Normal
             && !self.dirty.load(Ordering::Acquire)
             && !(ui.get_policy_open()
@@ -295,18 +305,7 @@ impl Runtime {
     fn prepare(&self, token: u64, old: bool) {
         let core = self.core.clone();
         let host = self.host.clone();
-        let appearance = self.appearance.controller.clone();
-        let shortcuts = self.shortcuts.clone();
-        let prefs = self.choices.prefs.clone();
-        let general = self.choices.general.clone();
-        let startup = self.choices.startup.clone();
-        let mcp = self.choices.mcp_permissions.clone();
-        let policy_files = self.choices.policy_files.clone();
-        let transport = self.choices.mcp_transport.clone();
-        let agent = self.choices.agent_setup.clone();
-        let edits = self.choices.files.edits.clone();
-        let layout = self.choices.layout.clone();
-        let window = self.choices.window.clone();
+        let saves = pending_writes(&self.choices, &self.appearance, &self.shortcuts);
         let suppress = self.suppress();
         self.executor.spawn(async move {
             let mut done = Completion {
@@ -316,18 +315,7 @@ impl Runtime {
                 done: false,
             };
             let result = async {
-                appearance.flush().await?;
-                shortcuts.wait().await?;
-                prefs.wait().await?;
-                general.wait().await?;
-                startup.wait().await;
-                mcp.wait().await;
-                policy_files.wait().await;
-                edits.wait().await;
-                agent.wait().await;
-                transport.wait().await;
-                layout.flush().await?;
-                window.flush().await?;
+                saves.await?;
                 host.save_lightweight_preferences(true, suppress).await
             }
             .await
@@ -394,8 +382,23 @@ impl Runtime {
     /// Returns true only when the existing normal window should be raised once.
     pub fn poll(&self) -> bool {
         let mut raise = false;
+        // Both the visible window and the tray-only event loop drive this path.
+        // Never depend on a working tray to activate an existing normal window.
+        let mut activation =
+            self.instance
+                .as_ref()
+                .and_then(|instance| match instance.take_activation() {
+                    Ok(true) => Some(TrayEvent::Restore),
+                    Ok(false) => None,
+                    Err(error) => {
+                        self.core.lock().unwrap().error = Some(error.to_string());
+                        None
+                    }
+                });
         loop {
-            let event = self.tray.borrow().as_ref().and_then(|t| t.poll());
+            let event = activation
+                .take()
+                .or_else(|| self.tray.borrow().as_ref().and_then(|t| t.poll()));
             let Some(event) = event else { break };
             match event {
                 TrayEvent::Restore => match self.phase() {
@@ -404,7 +407,11 @@ impl Runtime {
                     _ => self.restore(),
                 },
                 TrayEvent::Exit => {
-                    if self.choices.desktop.status().busy || self.choices.sessions.status().busy {
+                    if self.choices.installing_update() {
+                        raise = true;
+                    } else if self.choices.desktop.status().busy
+                        || self.choices.sessions.status().busy
+                    {
                         self.core.lock().unwrap().error =
                             Some("安全确认或资料保存正在进行，请完成后退出".into());
                         raise = true;
@@ -458,6 +465,40 @@ impl Runtime {
         result
     }
 }
+/// Snapshot only worker handles. No Slint object crosses to the executor.
+pub fn pending_writes(
+    choices: &catalogue::Runtime,
+    appearance: &appearance::Runtime,
+    shortcuts: &fstty_core::shortcuts::Controller,
+) -> impl std::future::Future<Output = Result<(), fstty_core::models::AppError>> + Send + 'static {
+    let appearance = appearance.controller.clone();
+    let shortcuts = shortcuts.clone();
+    let prefs = choices.prefs.clone();
+    let general = choices.general.clone();
+    let startup = choices.startup.clone();
+    let mcp = choices.mcp_permissions.clone();
+    let policy_files = choices.policy_files.clone();
+    let transport = choices.mcp_transport.clone();
+    let agent = choices.agent_setup.clone();
+    let edits = choices.files.edits.clone();
+    let layout = choices.layout.clone();
+    let window = choices.window.clone();
+    async move {
+        appearance.flush().await?;
+        shortcuts.wait().await?;
+        prefs.wait().await?;
+        general.wait().await?;
+        startup.wait().await;
+        mcp.wait().await;
+        policy_files.wait().await;
+        edits.wait().await;
+        agent.wait().await;
+        transport.wait().await;
+        layout.flush().await?;
+        window.flush().await
+    }
+}
+
 #[derive(Clone)]
 pub struct Ui {
     runtime: Runtime,

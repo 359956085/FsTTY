@@ -18,7 +18,7 @@ export component StartupSettings inherits VerticalBox {
         toggle:=CheckBox{text:"";accessible-label:root.english?"Launch at login":"开机自启";checked:root.enabled;enabled:!root.locked&&!root.busy&&root.confirmed&&root.writable;toggled=>{root.change(self.checked);}}
     }
     Text{text:root.english?"Start when the current Windows user signs in, using the last normal or lightweight mode. Disabled by default.":"当前 Windows 用户登录后启动；沿用上次普通或轻量模式，默认关闭。";color:root.text-color;wrap:word-wrap;}
-    if !root.writable:Text{text:root.english?"This native preview only reads the existing FsTTY startup registration. Changing startup registration becomes available with the production entry migration.":"原生预览仅读取现有 FsTTY 的 Windows 启动登记；修改启动登记随正式入口迁移启用。";color:root.text-color;wrap:word-wrap;}
+    if root.confirmed&&!root.writable:Text{text:root.english?"Open the installed FsTTY as a standard user to change this setting.":"请以普通权限打开已安装的 FsTTY 修改此设置。";color:root.text-color;wrap:word-wrap;}
     if !root.confirmed&&!root.busy:Text{text:root.english?"System state is unconfirmed. Read it again to continue.":"暂时无法确认系统状态，请重新读取。";color:root.text-color;wrap:word-wrap;}
     if root.busy:Text{text:root.saving?(root.english?"Saving…":"正在保存…"):(root.english?"Reading startup status…":"正在读取启动状态…");color:root.text-color;}
     if root.error!="":Text{text:root.error;color:root.error-color;wrap:word-wrap;}

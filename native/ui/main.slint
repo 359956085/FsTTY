@@ -6,7 +6,7 @@ export {PolicyRuleRow} from "policy-editor.slint";
 export {McpPermissionRow} from "mcp-permissions.slint";
 import {McpPermissionRow} from "mcp-permissions.slint";
 import {ReleaseHistoryDialog,ReleaseRow} from "about.slint";
-export {ReleaseRow} from "about.slint";
+export {ReleaseRow,InstallationPanel,UpdatePanel} from "about.slint";
 import {CredentialDialog,CredentialRow} from "credentials.slint";
 import {DevicePanel,MetricSegment} from "devices.slint";
 export {MetricSegment}
@@ -51,6 +51,7 @@ export component NativeWindow inherits Window {
     out property<bool> about-check-enabled:settings.about-check-enabled;
     public function show-general(){settings.show-general();}
     public function reset-release-history(){release-history.reset-scroll();}
+    public function show-updates(show:bool){settings.show-updates(show);}
     public function show-about(){settings.show-about();}public function refresh-about-controls(){settings.refresh-about();}public function focus-about-history(){settings.focus-about-history();}public function focus-release-history(a:int){release-history.focus-action(a);}public function scroll-release-history(d:float){release-history.scroll(d);}
     out property<bool> displayed-about-auto:settings.displayed-about-auto;out property<int> displayed-about-source:settings.displayed-about-source;out property<bool> about-trigger-focused:settings.about-history-focused;out property<length> about-history-offset:release-history.offset;
     in property<bool> credentials-open;in property<bool> credentials-busy;in property<bool> credentials-loaded;in property<bool> credentials-available;in property<bool> credentials-required;in property<bool> credentials-batch;

@@ -1,7 +1,7 @@
 import {McpTransportPanel} from "mcp-transport.slint";
 import {McpPermissionsPanel,McpPermissionRow} from "mcp-permissions.slint";
 import {StartupSettings} from "startup.slint";
-import {AboutPanel} from "about.slint";
+import {AboutPanel,UpdatePanel} from "about.slint";
 import {LogSettings} from "log-settings.slint";
 import {HistorySettings} from "history-settings.slint";
 import { VerticalBox, HorizontalBox, Button, ScrollView, ComboBox, LineEdit, CheckBox } from "std-widgets.slint";
@@ -56,6 +56,7 @@ out property<bool> transport-actual-stdio:transport.actual-stdio;out property<bo
     public function show-general(){root.page=0;root.focus-default();}
     out property<string> visible-about-error:about.error;
     out property<bool> about-check-enabled:about.check-enabled;
+    public function show-updates(show:bool){about.show-updates(show);}
     public function show-about(){root.page=1;about.focus-default();}public function focus-about-history(){about.focus-history();}public function refresh-about(){about.refresh-controls();}
     out property<bool> displayed-about-auto:about.displayed-auto;out property<int> displayed-about-source:about.displayed-source;out property<bool> about-history-focused:about.history-focused;
     out property<bool> credential-settings-focused:credential-button.has-focus;
@@ -80,7 +81,7 @@ out property<bool> transport-actual-stdio:transport.actual-stdio;out property<bo
     in property<[ShortcutItem]> items;property<int> focus-action:-1;property<int> focus-serial;property<int> focused-action:-1;
     in property <string> increase-binding; in property <string> decrease-binding; in property <string> error;
     property<bool> compact-shortcuts:root.width<808px;
-    property <bool> locked: root.saving || root.recording >= 0;
+    property <bool> locked: root.saving || root.recording >= 0 || UpdatePanel.installing;
     property <length> choice-width: min(200px, self.width - 300px);
     callback back(); callback theme-change(int);callback font-change(int);callback color-change(int);callback size-commit(string);
     callback record(int); callback clear(int);callback reset(int);callback reset-font-shortcuts();callback cancel-recording();callback record-wheel(float,KeyboardModifiers);
@@ -102,7 +103,7 @@ out property<bool> transport-actual-stdio:transport.actual-stdio;out property<bo
     Rectangle {x:0px;y:0px;width:200px; height:parent.height; background:root.side;
         VerticalBox {padding:16px;spacing:16px;
             Button {text:root.english ? "Back to app" : "返回应用";enabled:!root.locked;clicked=>{root.back();}}
-            light-button:=Button{text:root.english ? "Lightweight mode" : "轻量模式";enabled:root.light-enabled;clicked=>{root.light-enter();}}
+            light-button:=Button{text:root.english ? "Lightweight mode" : "轻量模式";enabled:root.light-enabled&&!UpdatePanel.installing;clicked=>{root.light-enter();}}
             Button{text:root.english?"General":"常规";enabled:!root.locked;clicked=>{root.show-general();}}
             Button{text:"MCP";enabled:!root.locked;clicked=>{root.show-transports();}}
             Button{text:root.english?"About":"关于";enabled:!root.locked;clicked=>{root.show-about();}}

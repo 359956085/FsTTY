@@ -24,19 +24,33 @@ pub(super) struct Snapshot {
     product: Option<String>,
     uninstall: Vec<Option<String>>,
 }
-pub(super) fn snapshot() -> Snapshot {
-    Snapshot {
-        product: read(HKEY_LOCAL_MACHINE, PRODUCT, ""),
-        uninstall: VALUES
-            .iter()
-            .map(|name| read(HKEY_LOCAL_MACHINE, UNINSTALL, name))
-            .collect(),
+impl Snapshot {
+    pub(super) fn validate(&self) -> crate::Result<()> {
+        if self.uninstall.len() != VALUES.len()
+            || self
+                .product
+                .iter()
+                .chain(self.uninstall.iter().flatten())
+                .any(|s| s.contains('\0'))
+        {
+            return Err("安装登记备份无效".into());
+        }
+        Ok(())
     }
 }
+pub(super) fn snapshot() -> crate::Result<Snapshot> {
+    let snapshot = Snapshot {
+        product: read_checked(HKEY_LOCAL_MACHINE, PRODUCT, "")?,
+        uninstall: VALUES
+            .iter()
+            .map(|name| read_checked(HKEY_LOCAL_MACHINE, UNINSTALL, name))
+            .collect::<crate::Result<_>>()?,
+    };
+    snapshot.validate()?;
+    Ok(snapshot)
+}
 pub(super) fn restore(snapshot: &Snapshot) -> crate::Result<()> {
-    if snapshot.uninstall.len() != VALUES.len() {
-        return Err("安装登记备份无效".into());
-    }
+    snapshot.validate()?;
     for (path, name, old) in std::iter::once((PRODUCT, "", &snapshot.product)).chain(
         VALUES
             .iter()
@@ -45,7 +59,7 @@ pub(super) fn restore(snapshot: &Snapshot) -> crate::Result<()> {
     ) {
         if let Some(value) = old {
             write(HKEY_LOCAL_MACHINE, path, name, value)?;
-        } else if let Ok(key) = open(HKEY_LOCAL_MACHINE, path, KEY_SET_VALUE, false) {
+        } else if let Some(key) = open_optional(HKEY_LOCAL_MACHINE, path, KEY_SET_VALUE, false)? {
             let code = unsafe { RegDeleteValueW(key.0, wide(name).as_ptr()) };
             if code != ERROR_SUCCESS && code != ERROR_FILE_NOT_FOUND {
                 return Err("无法恢复旧安装登记".into());
@@ -64,6 +78,9 @@ impl Drop for Key {
     }
 }
 fn open(root: HKEY, path: &str, access: u32, create: bool) -> crate::Result<Key> {
+    open_optional(root, path, access, create)?.ok_or_else(|| "安装登记不存在".into())
+}
+fn open_optional(root: HKEY, path: &str, access: u32, create: bool) -> crate::Result<Option<Key>> {
     let mut raw = null_mut();
     let status = if create {
         unsafe {
@@ -90,17 +107,25 @@ fn open(root: HKEY, path: &str, access: u32, create: bool) -> crate::Result<Key>
             )
         }
     };
+    if !create && matches!(status, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        return Ok(None);
+    }
     if status != ERROR_SUCCESS {
         return Err("无法访问安装登记".into());
     }
-    Ok(Key(raw))
+    Ok(Some(Key(raw)))
 }
 fn read(root: HKEY, path: &str, name: &str) -> Option<String> {
-    let key = open(root, path, KEY_QUERY_VALUE, false).ok()?;
+    read_checked(root, path, name).ok().flatten()
+}
+fn read_checked(root: HKEY, path: &str, name: &str) -> crate::Result<Option<String>> {
+    let Some(key) = open_optional(root, path, KEY_QUERY_VALUE, false)? else {
+        return Ok(None);
+    };
     let mut bytes = vec![0u16; 32768];
     let mut size = (bytes.len() * 2) as u32;
     let mut kind = 0;
-    if unsafe {
+    let status = unsafe {
         RegQueryValueExW(
             key.0,
             wide(name).as_ptr(),
@@ -109,13 +134,19 @@ fn read(root: HKEY, path: &str, name: &str) -> Option<String> {
             bytes.as_mut_ptr().cast(),
             &mut size,
         )
-    } != ERROR_SUCCESS
-        || kind != REG_SZ
-        || size < 2
-    {
-        return None;
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
     }
-    String::from_utf16(&bytes[..size as usize / 2 - 1]).ok()
+    if status != ERROR_SUCCESS || kind != REG_SZ || !size.is_multiple_of(2) {
+        return Err("无法读取安装登记字符串".into());
+    }
+    let value = bytes[..size as usize / 2]
+        .strip_suffix(&[0])
+        .ok_or("安装登记字符串缺少结束符")?;
+    String::from_utf16(value)
+        .map(Some)
+        .map_err(|_| "安装登记字符无效".into())
 }
 fn write(root: HKEY, path: &str, name: &str, value: &str) -> crate::Result<()> {
     let key = open(root, path, KEY_SET_VALUE, true)?;

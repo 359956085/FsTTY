@@ -1,4 +1,15 @@
+#[path = "../src-tauri/windows_version.rs"]
+mod windows_version;
+
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        windows_version::embed(
+            "fstty-native",
+            "fstty",
+            "FsTTY",
+            Some(include_bytes!("../src-tauri/icons/icon.ico")),
+        );
+    }
     // Generated native widget initialization needs more stack in unoptimized Windows builds.
     // Reserve virtual address space only; keep the release linker settings unchanged.
     if std::env::var("PROFILE").as_deref() == Ok("debug")
